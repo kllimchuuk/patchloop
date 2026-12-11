@@ -21,7 +21,10 @@ runner = CliRunner()
 def git(repo: Path, *args: str) -> str:
     out = subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
-        cwd=repo, capture_output=True, text=True, check=True,
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
     )
     return out.stdout
 
@@ -179,8 +182,10 @@ def test_a_failing_rollback_does_not_hide_the_original_error(repo, diff, monkeyp
     real = runs._git
 
     def flaky(project, *args, **kw):
-        if args[:1] == ("apply",) and "--check" not in args or args[:2] in (
-            ("switch", "main"), ("branch", "-D")
+        if (
+            args[:1] == ("apply",)
+            and "--check" not in args
+            or args[:2] in (("switch", "main"), ("branch", "-D"))
         ):
             raise ApplyError("git hung")
         return real(project, *args, **kw)
@@ -304,11 +309,17 @@ def test_only_the_exact_empty_file_block_is_accepted(repo, block, monkeypatch):
     ("before", "after", "expected"),
     [
         # the empty file sorts before the edited one
-        ({"main.py": "x = 1\n"}, {"main.py": "x = 2\n", "app/__init__.py": ""},
-         ["app/__init__.py", "main.py"]),
+        (
+            {"main.py": "x = 1\n"},
+            {"main.py": "x = 2\n", "app/__init__.py": ""},
+            ["app/__init__.py", "main.py"],
+        ),
         # the empty file sorts before a new non-empty one
-        ({"keep.py": "k\n"}, {"app/__init__.py": "", "b.py": "y = 1\n"},
-         ["app/__init__.py", "b.py"]),
+        (
+            {"keep.py": "k\n"},
+            {"app/__init__.py": "", "b.py": "y = 1\n"},
+            ["app/__init__.py", "b.py"],
+        ),
     ],
 )
 def test_an_empty_file_never_swallows_the_next_file_header(tmp_path, before, after, expected):
@@ -321,8 +332,7 @@ def test_an_empty_file_never_swallows_the_next_file_header(tmp_path, before, aft
 
 def test_a_record_that_hides_a_file_behind_an_empty_block_is_refused(repo, monkeypatch):
     crafted = (
-        "diff --git a/x b/x\nnew file mode 100644\n"
-        "--- /dev/null\n+++ b/y\n@@ -0,0 +1 @@\n+data\n"
+        "diff --git a/x b/x\nnew file mode 100644\n--- /dev/null\n+++ b/y\n@@ -0,0 +1 @@\n+data\n"
     )
     monkeypatch.setattr(runs, "_git", lambda *a, **k: pytest.fail("git must not run"))
     with pytest.raises(ApplyError, match="unexpected line"):

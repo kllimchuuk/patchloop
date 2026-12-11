@@ -27,9 +27,7 @@ from patchloop.runs import (
 )
 from patchloop.schemas import CheckResult, RunResult
 
-app = typer.Typer(
-    help="Fix bugs in Python projects with a multi-agent system on a local LLM."
-)
+app = typer.Typer(help="Fix bugs in Python projects with a multi-agent system on a local LLM.")
 console = Console()
 
 
@@ -43,9 +41,7 @@ def _version(value: bool) -> None:
 def root(
     version: Annotated[
         bool,
-        typer.Option(
-            "--version", callback=_version, is_eager=True, help="Show the version."
-        ),
+        typer.Option("--version", callback=_version, is_eager=True, help="Show the version."),
     ] = False,
 ) -> None:
     """Fix bugs in Python projects with a multi-agent system on a local LLM."""
@@ -53,9 +49,7 @@ def root(
 
 @app.command()
 def check(
-    config: Annotated[
-        Path | None, typer.Option("--config", help="Path to patchloop.yml.")
-    ] = None,
+    config: Annotated[Path | None, typer.Option("--config", help="Path to patchloop.yml.")] = None,
 ) -> None:
     """Check Python, Docker, Ollama and the configured model."""
     try:
@@ -187,9 +181,7 @@ def fix(
     issue_file: Annotated[
         Path | None, typer.Option("--issue-file", help="File with the bug description.")
     ] = None,
-    config: Annotated[
-        Path | None, typer.Option("--config", help="Path to patchloop.yml.")
-    ] = None,
+    config: Annotated[Path | None, typer.Option("--config", help="Path to patchloop.yml.")] = None,
 ) -> None:
     """Find and fix a bug in PROJECT. The project itself is never modified."""
     text = _read_issue(issue, issue_file)
@@ -228,9 +220,7 @@ def fix(
 @app.command("apply")
 def apply_run(
     run_id: Annotated[str, typer.Argument(help="Run id printed by `patchloop fix`.")],
-    config: Annotated[
-        Path | None, typer.Option("--config", help="Path to patchloop.yml.")
-    ] = None,
+    config: Annotated[Path | None, typer.Option("--config", help="Path to patchloop.yml.")] = None,
 ) -> None:
     """Put the stored fix of RUN_ID on the git branch patchloop/RUN_ID (no commit, no push)."""
     try:

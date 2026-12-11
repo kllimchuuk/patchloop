@@ -83,7 +83,7 @@ def test_reviewer_may_run_read_only_commands(command):
         "uv run ruff check . --output-file out.txt",
         "uv run ruff format .",
         "uv run pytest --junitxml=out.xml",
-        "uv run python -c 'open(\"x\",\"w\")'",
+        'uv run python -c \'open("x","w")\'',
         "uv run patchloop fix .",
         "uv add requests",
         "docker run --rm python:3.12-slim",

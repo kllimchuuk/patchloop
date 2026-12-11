@@ -322,9 +322,13 @@ class Engine:
             reason = "success"
         elif len(attempts) >= self.config.max_attempts:
             reason = "iteration_limit"
-        elif last.checks and len(real) >= 2 and (
-            last.patch_hash in {a.patch_hash for a in real[:-1]}
-            or _signature(real[-1].checks) == _signature(real[-2].checks)
+        elif (
+            last.checks
+            and len(real) >= 2
+            and (
+                last.patch_hash in {a.patch_hash for a in real[:-1]}
+                or _signature(real[-1].checks) == _signature(real[-2].checks)
+            )
         ):
             reason = "stagnation"
         elif self.clock() >= self.deadline:
