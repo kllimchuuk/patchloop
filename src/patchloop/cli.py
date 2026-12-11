@@ -171,6 +171,12 @@ def _show(result: RunResult, run_id: str | None) -> None:
         console.print(Text(f"  patchloop apply {run_id}"), soft_wrap=True)
 
 
+def _run_with_clients(project: Path, config: Config, issue: str | None) -> RunResult:
+    llm, docker_client = build_clients(config)
+    console.print(Text(f"Fixing {project}"), soft_wrap=True)
+    return run_fix(project, config, llm, docker_client, issue, on_step=_progress)
+
+
 @app.command()
 def fix(
     project: Annotated[
@@ -200,9 +206,7 @@ def fix(
     if problems:
         raise typer.Exit(EXIT_ERROR)
     try:
-        llm, docker_client = build_clients(cfg)
-        console.print(Text(f"Fixing {project}"), soft_wrap=True)
-        result = run_fix(project, cfg, llm, docker_client, text, on_step=_progress)
+        result = _run_with_clients(project, cfg, text)
     except (RuntimeError, OSError, docker.errors.DockerException) as exc:
         raise _fail(str(exc)) from exc
     record = RunRecord(
@@ -217,6 +221,11 @@ def fix(
     raise typer.Exit(0 if result.status in ("fixed", "no_bugs_found") else 1)
 
 
+def _apply_stored(cfg: Config, run_id: str) -> tuple[RunRecord, list[str]]:
+    record = load_record(cfg.runs_dir, run_id)
+    return record, apply_record(record, cfg.git_timeout_s)
+
+
 @app.command("apply")
 def apply_run(
     run_id: Annotated[str, typer.Argument(help="Run id printed by `patchloop fix`.")],
@@ -228,8 +237,7 @@ def apply_run(
     except ConfigError as exc:
         raise _fail(f"config: {exc}") from exc
     try:
-        record = load_record(cfg.runs_dir, run_id)
-        files = apply_record(record, cfg.git_timeout_s)
+        record, files = _apply_stored(cfg, run_id)
     except (RunRecordError, ApplyError) as exc:
         raise _fail(str(exc)) from exc
     if record.result.status == "partially_fixed":

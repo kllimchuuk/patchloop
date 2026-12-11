@@ -28,7 +28,7 @@ class FakeContainer:
         self.attrs = {"State": state}
 
     def start(self) -> None:
-        pass
+        return None  # nothing to start in the fake
 
     def wait(self, timeout: float) -> dict[str, int]:
         if error := self.behavior.get("wait_error"):
@@ -41,7 +41,7 @@ class FakeContainer:
         self.killed = True
 
     def reload(self) -> None:
-        pass
+        return None  # attrs are set once, in __init__
 
     def logs(
         self, stdout: bool = True, stderr: bool = True, stream: bool = False
@@ -89,12 +89,15 @@ class FakeApi:
 
     def _stream(self, tag: str) -> Iterator[dict]:
         try:
-            chunks = self.chunks if self.chunks is not None else [{"stream": "Step 1\n"}]
-            yield from chunks
-            if not any("error" in chunk for chunk in chunks):
-                self.images.existing.add(tag)
+            yield from self._build_output(tag)
         finally:
             self.closed = True
+
+    def _build_output(self, tag: str) -> Iterator[dict]:
+        chunks = self.chunks if self.chunks is not None else [{"stream": "Step 1\n"}]
+        yield from chunks
+        if not any("error" in chunk for chunk in chunks):
+            self.images.existing.add(tag)
 
 
 class FakeDocker:
