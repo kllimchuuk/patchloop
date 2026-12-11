@@ -17,7 +17,13 @@ Input: project path + optional bug description → copy into a no-network Docker
 - Small steps. Follow the order in SPEC §14. One step is one loop of the `spec-step` skill: read the spec, settle decisions, write the session prompt and get it approved, then failing test, code, checks, review, report.
 - Session tasks live in `docs/prompts/NN-*.md` (English) and carry the scope, what is out of scope, and the tests that prove each sub-step; reports live in `docs/reports/NN-*.md` (Slovak, like the other docs). Read the current prompt before starting a session and do only its steps.
 - Test first: write the failing test for a sub-step, see it fail for the right reason, then write the code.
-- Review before the pull request: run the `branch-reviewer` subagent (read-only, fresh context, checks the `invariants-check` list) on the branch, and again after the fixes. Fix confirmed findings, each with a test that failed first; skip taste.
+- Passing tests is not the same as working: after a behavior change in `src/patchloop` run the `verify` skill against the real CLI.
+- Review before the pull request: run the `branch-reviewer` subagent (read-only, fresh context, `model: opus`, checks the `invariants-check` list) on the branch, and again after fixing Critical or Important findings. A review holds only for the commit it names. All fixes of one pass go into one `fix: address review` commit, each with a test that failed first; skip taste.
+- Comments on a pull request: fix them, then search the whole code base for the same mistake and fix every place (`spec-step`, "Comments on a pull request").
+- Subagents run on a stronger model than the main session: pass `model: opus` when spawning one.
+- A flaky test is never retried, slept around or skipped. If a check still fails after three rounds of fixes, stop and hand over.
+- Before a step, tell the owner in plain Ukrainian what will be new for the user of the tool. Explain agent building (LangGraph, structured output, context) in plain words.
+- A rule that a machine can check belongs in a hook, a permission or a guard test, not only in this file. When you add a rule, delete the one it makes obsolete.
 - Create only the files that the current session prompt or SPEC asks for. Do not add extras (README, scripts, examples, extra config) on your own initiative; propose them first.
 - If something in SPEC does not work in practice, do not work around it silently: stop and raise it as "Potrebné rozhodnutie" in the report.
 - Any new dependency, library or architecture change goes through a decision first, then `docs/DECISIONS.md`.
@@ -26,22 +32,29 @@ Input: project path + optional bug description → copy into a no-network Docker
 - Before the repository is shown publicly, service files (`CLAUDE.md`, `.claude/`, `docs/prompts/`) can be removed in a separate commit; they stay in git history.
 
 ## Commands
+- Format: `uv run ruff format .`
 - Lint: `uv run ruff check .`
 - Unit tests (no Docker, no model): `uv run pytest -q`
 - Docker tests (Docker running, base image pulled): `uv run pytest -m docker -q`
 - Smoke test with a real model (Docker and Ollama running): `uv run pytest -m "docker and llm" -q`
 
-## Enforced by the harness
-`.claude/settings.json` holds the rules that have no exceptions; the lines in this file are guidance.
-- `git push`, `git commit --amend` and `git reset --hard` are denied; merge, rebase and `uv add` ask first.
-- A Stop hook (`.claude/hooks/checks_before_stop.py`) runs `ruff check` and the unit tests when code changed and returns a red result once, so a turn never ends quietly with failing checks.
-- The `branch-reviewer` subagent has no edit tools, and a hook (`.claude/hooks/reviewer_readonly.py`) lets its Bash run only read-only git, `ruff check` and `pytest`.
+## What enforces what
+Hooks and permissions in `.claude/settings.json` run without being asked; the other lines in this file are guidance.
+- `commit_gate.py` reads the `git` calls written directly in a Bash command and blocks: `git add` of anything but explicit paths or of `.env`; `git commit` with `--amend`, `-a`, `-o`, `-i` or paths; `git switch -f`; read commands that write files; and a commit while code is changed but unstaged, or while `ruff format --check`, `ruff check` or the unit tests fail. If it cannot parse a git command, it blocks it; stage and commit in plain separate commands.
+- `format_python.py` runs `ruff format` on every edited Python file.
+- `checks_before_stop.py` runs `ruff check` and the unit tests when code changed and returns a red result once.
+- Permissions deny `git push` and `reset --hard`; merge, rebase, checkout and `uv add` ask first.
+- Guard tests (`tests/guards/`): one simple statement per `try`, no bare stub functions, host processes only in `runs.py` and `environment.py`, contracts inherit the frozen base. Comments and docstrings are not restricted.
+- CI (`.github/workflows/ci.yml`) runs format check, lint and unit tests on every pull request.
+- The `branch-reviewer` subagent has no edit tools, and `reviewer_readonly.py` lets its Bash run only read-only git, ruff checks and pytest.
 
 ## Stack and dependencies
 Python 3.12 (`.venv`, dependencies managed with `uv`: `pyproject.toml` + `uv.lock`), LangGraph, Pydantic, LiteLLM, Ollama, docker-py, SQLAlchemy 2 + Alembic + PostgreSQL (pgvector), Typer + Rich, tree-sitter. Dev: pytest, ruff. List is in SPEC §13; anything else needs a decision first.
 
 ## Code
 - src-layout under `src/patchloop/`; structure in SPEC §13.
+- Comments and docstrings are welcome where they explain why: the owner defends this project.
+- A `try` block holds one simple statement (no `with`, `for`, `if`); put the guarded step in its own function. A function does one thing.
 - Type hints everywhere. Contracts between agents are Pydantic models in `schemas.py` with `schema_version` (`frozen`, `extra="forbid"`).
 - Limits, timeouts, image names and commands live in config (`patchloop.yml`, `configs/`), not in code.
 - The model never decides control flow (limits, stopping, rollback): plain code in the graph does.

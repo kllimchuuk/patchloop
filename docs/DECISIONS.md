@@ -149,3 +149,18 @@ Každý záznam: dátum, rozhodnutie, prečo, čo sa zmenilo. Rozhodnutia robí 
         - `keep_final_newline`: ak pôvodný súbor končil novým riadkom a súbor v odpovedi Programátora nie, kód ho pridá (pred hashom patchu a pred kontrolami, takže overený kód je ten istý ako v diffe); vyprázdnený a nový súbor sa nemenia.
     - *Zmenilo sa:* `patching.py`, uzol `fix` v `graph.py`, `diff_paths` v `runs.py`. Prompt sa neladil.
     - *Po treťom review (2026-11-15):* bloky pre prázdne súbory sa vydávajú až za všetky obyčajné hunky a `diff_paths` za prvým takým blokom povolí len ďalšie bloky `diff --git`. Git totiž číta riadok `---` za blokom ako súčasť jeho hlavičky: oprava s prázdnym `app/__init__.py` pred upraveným `main.py` by `git apply --check` odmietol, alebo by sa druhý súbor stratil a zoznam zmenených súborov by klamal. Koncový nový riadok sa vracia ako `\r\n`, ak pôvodný súbor končil `\r\n`.
+
+32. **Pracovný postup ako v projekte Cadence autora; komentáre v kóde sa neobmedzujú.** *Zadané autorom 11. 12. 2026 («identický prístup k práci», jediná výnimka: komentáre v kóde zostávajú, lebo projekt bude autor obhajovať).*
+    - *Prečo:* oba projekty vyšli z rovnakého postupu (rozhodnutie 28), Cadence ho potom sprísnil: čo vie skontrolovať stroj, to stráži hook, oprávnenie alebo test, nie len text. V sedeniach Cadence nezávislé review opakovane našlo skutočné chyby a po opravách bezpečnostného kódu aj diery v samotných opravách.
+    - *Čo sa zavádza:*
+        - hook `commit_gate.py` (hromadný `git add`, `.env`, `--amend`, commit iného stromu než pripraveného, červené kontroly) a hook `format_python.py` (`ruff format` po úprave súboru), oba s testami v `tests/hooks/`;
+        - guard testy v `tests/guards/`: jeden jednoduchý príkaz v `try`, žiadna prázdna funkcia, procesy na hostiteľovi len v `runs.py` a `environment.py`, kontrakty dedia zmrazený základ; kód sa upravil, správanie sa nemení;
+        - `ruff format` pre všetky Python súbory (markdown je vylúčený);
+        - skill `verify`: skutočný CLI (`check`, `fix`, `apply`) na dočasnom projekte s chybou;
+        - `branch-reviewer` beží na `opus`, posudzuje podľa pravidiel z `origin/main`, uvádza SHA posúdeného commitu a zmeny pravidiel; opakuje sa po opravách Critical/Important;
+        - `invariants-check`: spúšťače podľa ciest a «lekcie z prehliadnutých nálezov»;
+        - `spec-step`: aj práca mimo krokov SPEC §14, overenie, krátke zhrnutie po ukrajinsky pred krokom, spracovanie komentárov v pull requeste (hľadá sa rovnaká chyba v celom kóde);
+        - CI v GitHub Actions: formát, lint, jednotkové testy;
+        - `docs/REPORT.md`: kde sa agent pomýlil a ako sa to zachytilo.
+    - *Neprevzaté, lebo platia pravidlá tohto projektu:* trailer `Co-Authored-By`, zákaz čítať `.env`, zákaz komentárov, nastavenia bez predvolených hodnôt (rozhodnutie 21), pravidlá pre FastAPI (router, service, repository). Pravidlá podľa ciest (`.claude/rules/`) pribudnú s databázou v kroku 7.
+    - *Zmenilo sa:* `.claude/`, `CLAUDE.md`, `.github/workflows/ci.yml`, `pyproject.toml` (vylúčenie markdownu z formátu), `tests/guards/`, `tests/hooks/`, `docs/REPORT.md`; v `src/` len tvar blokov `try`.
