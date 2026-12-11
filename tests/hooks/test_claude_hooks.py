@@ -84,6 +84,8 @@ def test_reviewer_may_run_read_only_commands(command):
         "uv run ruff check . --fix",
         "uv run ruff check . --output-file out.txt",
         "uv run ruff format .",
+        "uv run ruff format src -- --check",
+        "uv run ruff format src -- --diff",
         "uv run pytest --junitxml=out.xml",
         'uv run python -c \'open("x","w")\'',
         "uv run patchloop fix .",

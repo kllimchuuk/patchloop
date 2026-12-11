@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-CODE = ("src", "tests")
+CODE = ("src", "tests", ".claude")
 SKIPPED = ("fixtures", "__pycache__")
 COMPOUND = (
     ast.With,

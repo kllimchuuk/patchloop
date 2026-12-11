@@ -21,7 +21,8 @@ COMMANDS = (
     re.compile(rf"git (?:{GIT_READ_ONLY})(?: .*)?"),
     re.compile(r"git branch(?: (?:--show-current|-a|-r|-vv|--list))?"),
     re.compile(r"uv run ruff check(?: .*)?"),
-    re.compile(r"uv run ruff format (?:.* )?(?:--check|--diff)(?: .*)?"),
+    # the flag must come first: after `--` ruff reads "--check" as a file name and writes
+    re.compile(r"uv run ruff format (?:--check|--diff)(?: .*)?"),
     re.compile(r"uv run pytest(?: .*)?"),
 )
 

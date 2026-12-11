@@ -27,7 +27,7 @@ from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 # what the checks look at: a change here that is not staged would make the checks lie
-CHECKED_PATHS = ("src", "tests", ".claude/hooks", "pyproject.toml", "uv.lock")
+CHECKED_PATHS = ("src", "tests", ".claude/hooks", ".claude/skills", "pyproject.toml", "uv.lock")
 TAIL_LINES = 40
 
 SEPARATORS = {"&&", "||", ";", ";;", "|", "|&", "&", "(", ")"}
@@ -300,16 +300,21 @@ def inspect(command: str) -> str | None:
     return None
 
 
+def event_problem() -> str | None:
+    """Why the tool call on stdin must be blocked, or None to let it run."""
+    event = json.load(sys.stdin)
+    if event.get("tool_name") != "Bash":
+        return None
+    command = event.get("tool_input", {}).get("command", "")
+    if "git" not in command:
+        return None
+    return inspect(command)
+
+
 def main() -> None:
     try:
-        event = json.load(sys.stdin)
-        if event.get("tool_name") != "Bash":
-            return
-        command = event.get("tool_input", {}).get("command", "")
-        if "git" not in command:
-            return
-        problem = inspect(command)
-    except Exception as error:
+        problem = event_problem()
+    except Exception as error:  # fail closed: only exit code 2 blocks the call
         problem = (
             f"the guard could not check this command ({type(error).__name__}: "
             f"{error}); split it into simpler commands"

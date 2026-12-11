@@ -449,7 +449,14 @@ def test_git_queries_report_staged_unstaged_and_untracked_files(
     (tmp_path / "src" / "tracked.py").write_text("a = 2\n")
     (tmp_path / "src" / "new.py").write_text("c = 1\n")
     (tmp_path / "docs" / "notes.md").write_text("x\n")
+    (tmp_path / ".claude" / "skills").mkdir(parents=True)
+    (tmp_path / ".claude" / "skills" / "smoke.py").write_text("d = 1\n")
+    (tmp_path / ".claude" / "settings.json").write_text("{}\n")
     monkeypatch.setattr(hook, "REPOSITORY", tmp_path)
 
     assert hook.staged_paths() == ["src/staged.py", "src/tracked.py"]
-    assert sorted(hook.dirty_paths()) == ["src/new.py", "src/tracked.py"]
+    assert sorted(hook.dirty_paths()) == [
+        ".claude/skills/smoke.py",
+        "src/new.py",
+        "src/tracked.py",
+    ]

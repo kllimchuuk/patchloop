@@ -27,7 +27,7 @@ PROJECT_FILES = {
 # With a description the existing test passes, so the Tester has to reproduce the bug itself.
 PASSING_TEST = "from pkg.calc import add\n\n\ndef test_add_zero():\n    assert add(0, 0) == 0\n"
 RUN_ID = re.compile(r"^Run (\d{8}-\d{6}-[0-9a-f]{4})$", re.MULTILINE)
-COMMAND_TIMEOUT_SECONDS = 2400  # above loop.total_timeout_s plus a first image build
+COMMAND_TIMEOUT_SECONDS = 2400  # above loop.total_timeout_s, which covers the image build too
 ENVIRONMENT_ERROR = 2  # patchloop's exit code for a usage or environment problem
 
 

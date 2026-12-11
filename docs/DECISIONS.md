@@ -162,5 +162,9 @@ Každý záznam: dátum, rozhodnutie, prečo, čo sa zmenilo. Rozhodnutia robí 
         - `spec-step`: aj práca mimo krokov SPEC §14, overenie, krátke zhrnutie po ukrajinsky pred krokom, spracovanie komentárov v pull requeste (hľadá sa rovnaká chyba v celom kóde);
         - CI v GitHub Actions: formát, lint, jednotkové testy;
         - `docs/REPORT.md`: kde sa agent pomýlil a ako sa to zachytilo.
+    - *Kde sa pravidlo oproti doterajšiemu uvoľňuje:*
+        - `spec-step` zastaví prácu až po troch kolách opráv červenej kontroly alebo overenia (doteraz po dvoch rovnakých zlyhaniach ktorejkoľvek fázy);
+        - opakované review prezerá zvyšok vetvy len tam, kde sa ho dotýkajú nové commity;
+        - recenzent smie navyše spustiť `uv run ruff format --check` a `--diff` (dopĺňa rozhodnutie 28); prepínač musí stáť hneď za `format`, inak by za `--` šlo o názov súboru a ruff by zapisoval.
     - *Neprevzaté, lebo platia pravidlá tohto projektu:* trailer `Co-Authored-By`, zákaz čítať `.env`, zákaz komentárov, nastavenia bez predvolených hodnôt (rozhodnutie 21), pravidlá pre FastAPI (router, service, repository). Pravidlá podľa ciest (`.claude/rules/`) pribudnú s databázou v kroku 7.
     - *Zmenilo sa:* `.claude/`, `CLAUDE.md`, `.github/workflows/ci.yml`, `pyproject.toml` (vylúčenie markdownu z formátu), `tests/guards/`, `tests/hooks/`, `docs/REPORT.md`; v `src/` len tvar blokov `try`.
