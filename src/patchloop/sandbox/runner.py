@@ -82,6 +82,17 @@ def _exit_code(container: Any) -> int:
     return int(container.attrs.get("State", {}).get("ExitCode", -1))
 
 
+def _kill_at_deadline(container: Any) -> tuple[int, bool]:
+    """Kill a container that ran past its deadline; return (exit code, timed out)."""
+    try:
+        container.kill()
+    except (NotFound, APIError) as exc:
+        if isinstance(exc, APIError) and exc.status_code not in (404, 409):
+            raise
+        return _exit_code(container), False  # it finished on its own just at the deadline
+    return EXIT_TIMEOUT, True
+
+
 def _execute(container: Any, config: SandboxConfig) -> ExecResult:
     started = time.monotonic()
     timed_out = False
@@ -91,14 +102,7 @@ def _execute(container: Any, config: SandboxConfig) -> ExecResult:
     except (ReadTimeout, ConnectionError) as exc:
         if not _is_wait_timeout(exc):
             raise SandboxError(f"lost the connection to Docker: {exc}") from exc
-        try:
-            container.kill()
-            timed_out = True
-            exit_code = EXIT_TIMEOUT
-        except (NotFound, APIError) as kill_exc:
-            if isinstance(kill_exc, APIError) and kill_exc.status_code not in (404, 409):
-                raise
-            exit_code = _exit_code(container)  # it finished on its own just at the deadline
+        exit_code, timed_out = _kill_at_deadline(container)
     duration = time.monotonic() - started
     container.reload()
     oom = bool(container.attrs.get("State", {}).get("OOMKilled"))

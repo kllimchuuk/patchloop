@@ -27,9 +27,7 @@ from patchloop.runs import (
 )
 from patchloop.schemas import CheckResult, RunResult
 
-app = typer.Typer(
-    help="Fix bugs in Python projects with a multi-agent system on a local LLM."
-)
+app = typer.Typer(help="Fix bugs in Python projects with a multi-agent system on a local LLM.")
 console = Console()
 
 
@@ -43,9 +41,7 @@ def _version(value: bool) -> None:
 def root(
     version: Annotated[
         bool,
-        typer.Option(
-            "--version", callback=_version, is_eager=True, help="Show the version."
-        ),
+        typer.Option("--version", callback=_version, is_eager=True, help="Show the version."),
     ] = False,
 ) -> None:
     """Fix bugs in Python projects with a multi-agent system on a local LLM."""
@@ -53,9 +49,7 @@ def root(
 
 @app.command()
 def check(
-    config: Annotated[
-        Path | None, typer.Option("--config", help="Path to patchloop.yml.")
-    ] = None,
+    config: Annotated[Path | None, typer.Option("--config", help="Path to patchloop.yml.")] = None,
 ) -> None:
     """Check Python, Docker, Ollama and the configured model."""
     try:
@@ -177,6 +171,12 @@ def _show(result: RunResult, run_id: str | None) -> None:
         console.print(Text(f"  patchloop apply {run_id}"), soft_wrap=True)
 
 
+def _run_with_clients(project: Path, config: Config, issue: str | None) -> RunResult:
+    llm, docker_client = build_clients(config)
+    console.print(Text(f"Fixing {project}"), soft_wrap=True)
+    return run_fix(project, config, llm, docker_client, issue, on_step=_progress)
+
+
 @app.command()
 def fix(
     project: Annotated[
@@ -187,9 +187,7 @@ def fix(
     issue_file: Annotated[
         Path | None, typer.Option("--issue-file", help="File with the bug description.")
     ] = None,
-    config: Annotated[
-        Path | None, typer.Option("--config", help="Path to patchloop.yml.")
-    ] = None,
+    config: Annotated[Path | None, typer.Option("--config", help="Path to patchloop.yml.")] = None,
 ) -> None:
     """Find and fix a bug in PROJECT. The project itself is never modified."""
     text = _read_issue(issue, issue_file)
@@ -208,9 +206,7 @@ def fix(
     if problems:
         raise typer.Exit(EXIT_ERROR)
     try:
-        llm, docker_client = build_clients(cfg)
-        console.print(Text(f"Fixing {project}"), soft_wrap=True)
-        result = run_fix(project, cfg, llm, docker_client, text, on_step=_progress)
+        result = _run_with_clients(project, cfg, text)
     except (RuntimeError, OSError, docker.errors.DockerException) as exc:
         raise _fail(str(exc)) from exc
     record = RunRecord(
@@ -225,12 +221,15 @@ def fix(
     raise typer.Exit(0 if result.status in ("fixed", "no_bugs_found") else 1)
 
 
+def _apply_stored(cfg: Config, run_id: str) -> tuple[RunRecord, list[str]]:
+    record = load_record(cfg.runs_dir, run_id)
+    return record, apply_record(record, cfg.git_timeout_s)
+
+
 @app.command("apply")
 def apply_run(
     run_id: Annotated[str, typer.Argument(help="Run id printed by `patchloop fix`.")],
-    config: Annotated[
-        Path | None, typer.Option("--config", help="Path to patchloop.yml.")
-    ] = None,
+    config: Annotated[Path | None, typer.Option("--config", help="Path to patchloop.yml.")] = None,
 ) -> None:
     """Put the stored fix of RUN_ID on the git branch patchloop/RUN_ID (no commit, no push)."""
     try:
@@ -238,8 +237,7 @@ def apply_run(
     except ConfigError as exc:
         raise _fail(f"config: {exc}") from exc
     try:
-        record = load_record(cfg.runs_dir, run_id)
-        files = apply_record(record, cfg.git_timeout_s)
+        record, files = _apply_stored(cfg, run_id)
     except (RunRecordError, ApplyError) as exc:
         raise _fail(str(exc)) from exc
     if record.result.status == "partially_fixed":

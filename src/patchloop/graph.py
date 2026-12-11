@@ -322,9 +322,13 @@ class Engine:
             reason = "success"
         elif len(attempts) >= self.config.max_attempts:
             reason = "iteration_limit"
-        elif last.checks and len(real) >= 2 and (
-            last.patch_hash in {a.patch_hash for a in real[:-1]}
-            or _signature(real[-1].checks) == _signature(real[-2].checks)
+        elif (
+            last.checks
+            and len(real) >= 2
+            and (
+                last.patch_hash in {a.patch_hash for a in real[:-1]}
+                or _signature(real[-1].checks) == _signature(real[-2].checks)
+            )
         ):
             reason = "stagnation"
         elif self.clock() >= self.deadline:
@@ -395,6 +399,27 @@ class Engine:
         except Exception:  # noqa: BLE001 - the callback is the caller's code, not ours
             pass
 
+    def _run_graph(self, issue: str | None) -> RunResult:
+        self.deadline = self.clock() + self.config.loop.total_timeout_s
+        initial: RunState = {
+            "issue": issue,
+            "reliability": "reduced" if issue else "normal",  # until a test reproduces it
+            "attempts": [],
+            "notes": [],
+            "best": None,
+            "best_files": {},
+            "touched": [],
+            "repro_test": {},
+        }
+        limit = 12 + 4 * self.config.max_attempts  # four nodes per attempt
+        state: RunState = dict(initial)  # type: ignore[assignment]
+        graph = self.build()
+        for chunk in graph.stream(initial, {"recursion_limit": limit}, stream_mode="updates"):
+            for node, update in chunk.items():
+                state.update(update or {})
+                self._report(node, update or {})
+        return state["result"]
+
     def run(self, issue: str | None = None) -> RunResult:
         """One run. The original project is only read; both copies are removed at the end."""
         copy_env = self.config.sandbox.copy_env
@@ -405,25 +430,7 @@ class Engine:
             remove_workspace(self.base)
             raise
         try:
-            self.deadline = self.clock() + self.config.loop.total_timeout_s
-            initial: RunState = {
-                "issue": issue,
-                "reliability": "reduced" if issue else "normal",  # until a test reproduces it
-                "attempts": [],
-                "notes": [],
-                "best": None,
-                "best_files": {},
-                "touched": [],
-                "repro_test": {},
-            }
-            limit = 12 + 4 * self.config.max_attempts  # four nodes per attempt
-            state: RunState = dict(initial)  # type: ignore[assignment]
-            graph = self.build()
-            for chunk in graph.stream(initial, {"recursion_limit": limit}, stream_mode="updates"):
-                for node, update in chunk.items():
-                    state.update(update or {})
-                    self._report(node, update or {})
-            return state["result"]
+            return self._run_graph(issue)
         finally:
             remove_workspace(self.work)
             remove_workspace(self.base)

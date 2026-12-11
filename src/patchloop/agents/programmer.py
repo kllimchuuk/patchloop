@@ -179,9 +179,7 @@ def propose_patch(
         max_file_chars=loop.max_file_chars,
         excerpt_lines=loop.excerpt_lines,
     )
-    messages = build_messages(
-        files, failures, issue, history, review_comments, language, protected
-    )
+    messages = build_messages(files, failures, issue, history, review_comments, language, protected)
     try:
         patch = llm.complete(messages, Patch)
     except LLMInvalidAnswer as exc:

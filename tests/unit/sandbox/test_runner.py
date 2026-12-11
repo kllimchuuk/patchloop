@@ -77,6 +77,13 @@ def test_exit_just_at_the_deadline_keeps_the_real_result():
     assert not result.timed_out and result.exit_code == 3
 
 
+def test_a_failed_kill_is_an_error_and_the_container_is_still_removed():
+    docker = FakeDocker({"wait_error": wait_timeout(), "kill_error": api_error(500)})
+    with pytest.raises(SandboxError, match="container run failed"):
+        run(docker)
+    assert docker.containers.last.removed
+
+
 def test_lost_daemon_connection_is_not_a_timeout():
     docker = FakeDocker({"wait_error": ConnectionError("connection refused")})
     with pytest.raises(SandboxError, match="connection"):

@@ -15,8 +15,7 @@ from patchloop.schemas import GeneratedTest, Patch, RunResult
 
 runner = CliRunner()
 DIFF = (
-    "--- a/pkg/calc.py\n+++ b/pkg/calc.py\n@@ -1,2 +1,2 @@\n"
-    "-    return a - b\n+    return a + b\n"
+    "--- a/pkg/calc.py\n+++ b/pkg/calc.py\n@@ -1,2 +1,2 @@\n-    return a - b\n+    return a + b\n"
 )
 FIXED = RunResult(
     status="fixed", best_attempt=0, diff=DIFF, explanation="add must add", stop_reason="success"
@@ -76,7 +75,10 @@ def test_a_fixed_run_shows_the_diff_the_explanation_and_the_run_id_and_saves_a_r
 
 def test_a_partial_fix_is_labelled_and_exits_one(setup):
     setup.state["result"] = RunResult(
-        status="partially_fixed", best_attempt=0, diff=DIFF, stop_reason="iteration_limit",
+        status="partially_fixed",
+        best_attempt=0,
+        diff=DIFF,
+        stop_reason="iteration_limit",
         explanation="did half\n\nStill failing:\n- tests/test_calc.py:3 still wrong",
     )
     result = setup()
@@ -111,8 +113,10 @@ def test_the_generated_test_is_shown_and_marked_as_not_part_of_the_fix(setup):
 
 
 def test_progress_lines_arrive_through_on_step(setup):
-    setup.state["steps"] = [("prepare", {}), ("fix", {"new_patch": Patch(
-        files={"pkg/calc.py": "x"}, explanation="e")})]
+    setup.state["steps"] = [
+        ("prepare", {}),
+        ("fix", {"new_patch": Patch(files={"pkg/calc.py": "x"}, explanation="e")}),
+    ]
     out = setup().output
     assert out.index("image") < out.index("programmer")  # one line per step, in order
     assert "1 file" in out
@@ -210,7 +214,11 @@ def test_the_original_project_is_untouched_by_a_real_engine_run(setup, monkeypat
     def with_fakes(project, cfg, llm, docker, issue=None, **overrides):
         llm = FakeLLMClient([Patch(files={SOURCE: "ok"}, explanation="fix")])
         return real_run_fix(
-            project, cfg, llm, docker, issue,
+            project,
+            cfg,
+            llm,
+            docker,
+            issue,
             checks_fn=lambda d, c, p, s, i, work: rules[(work / SOURCE).read_text()],
             image_fn=lambda *a: "img:1",
             **overrides,

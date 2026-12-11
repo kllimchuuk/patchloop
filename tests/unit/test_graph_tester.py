@@ -19,9 +19,11 @@ OTHER_TEST = TestPlan(content="def test_other():\n    assert 3 == 4\n", explanat
 
 
 def repro_result(passed: bool, message: str = "assert -1 == 3", symbol: str | None = "test_repro"):
-    fails = [] if passed else [
-        Failure(kind="test", file=TEST_PATH, line=5, symbol=symbol, message=message)
-    ]
+    fails = (
+        []
+        if passed
+        else [Failure(kind="test", file=TEST_PATH, line=5, symbol=symbol, message=message)]
+    )
     return CheckResult(stage="tests", passed=passed, failures=fails, failing_tests=len(fails))
 
 
@@ -324,8 +326,14 @@ def test_the_tester_progress_line_tells_the_two_basic_mode_endings_apart(tmp_pat
     from patchloop.cli import describe_step
 
     def lines(llm, test_file):
-        h = Harness(tmp_path / str(id(llm)), {"bug": checks(0)}, Config(max_test_attempts=1),
-                    llm=llm, test_file=test_file, with_tests=False)
+        h = Harness(
+            tmp_path / str(id(llm)),
+            {"bug": checks(0)},
+            Config(max_test_attempts=1),
+            llm=llm,
+            test_file=test_file,
+            with_tests=False,
+        )
         seen = []
         h.engine.on_step = lambda node, update: seen.append(describe_step(node, update))
         h.run()
