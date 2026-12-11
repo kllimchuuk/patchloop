@@ -44,6 +44,8 @@ def load(name: str) -> ModuleType:
         "git branch --show-current",
         "git grep -n network_mode",
         "uv run ruff check .",
+        "uv run ruff format --check .",
+        "uv run ruff format --diff src",
         "uv run pytest -q",
         "uv run pytest tests/unit/test_graph.py -q",
         "uv run pytest -m docker tests/docker -q",
