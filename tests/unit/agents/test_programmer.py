@@ -191,3 +191,18 @@ def test_a_new_file_that_only_repeats_the_explanation_is_dropped(project):
     answer = Patch(files={**FIX.files, "explanation": why}, explanation=why)
     result = propose_patch(FakeLLMClient([answer]), project, [FAILURE], LOOP)
     assert result.patch is not None and list(result.patch.files) == ["pkg/calc.py"]
+
+
+def test_a_test_file_added_by_an_earlier_attempt_may_be_refined(project, tmp_path):
+    """`exists` is judged on the original code, not on the workspace with the best attempt."""
+    original = make_buggy_project(tmp_path / "original")
+    (project / "tests" / "test_new.py").write_text("def test_n():\n    assert 1\n")
+    refined = Patch(
+        files={**FIX.files, "tests/test_new.py": "def test_n():\n    assert 2\n"}, explanation="x"
+    )
+    shown = Failure(kind="test", file="tests/test_new.py", line=2, message="assert 1 == 2")
+    frozen = PythonProfile().refuses_change
+    result = propose_patch(
+        FakeLLMClient([refined]), project, [FAILURE, shown], LOOP, frozen=frozen, original=original
+    )
+    assert result.patch is not None

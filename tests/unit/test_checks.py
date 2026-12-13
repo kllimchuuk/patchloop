@@ -47,11 +47,12 @@ def test_all_stages_run_in_order_when_everything_passes(tmp_path, monkeypatch):
     assert [c[0][0] for c in script.calls] == ["python", "ruff", "pytest"]
 
 
-def test_failed_build_stops_the_run(tmp_path, monkeypatch):
+def test_failed_build_skips_the_tests_but_not_the_lint(tmp_path, monkeypatch):
+    """Lint reads the code without running it, and its findings are the baseline (decision 34)."""
     script = Script({"python": _exec(1, "*** Error compiling './a.py'...\nSyntaxError: x\n")})
     results = _run(tmp_path, script, monkeypatch)
-    assert [r.stage for r in results] == ["build"]
-    assert not results[0].passed and len(script.calls) == 1
+    assert [(r.stage, r.passed) for r in results] == [("build", False), ("lint", True)]
+    assert len(script.calls) == 2
 
 
 def test_failed_lint_does_not_stop_the_tests(tmp_path, monkeypatch):

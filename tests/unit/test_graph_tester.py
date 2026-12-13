@@ -380,3 +380,24 @@ def test_a_lint_finding_the_patch_adds_still_fails(tmp_path):
     result = Harness(tmp_path, rules, Config(max_attempts=1), answers=["v1"]).run()
     assert result.status == "partially_fixed"
     assert "E711" in result.explanation and "F401" not in result.explanation
+
+
+def test_an_unparsed_lint_failure_is_never_baseline(tmp_path):
+    generic = Failure(kind="lint", message="lint failed with exit code 1", raw_tail="x")
+    rules = {
+        "bug": with_lint(checks(1), generic),
+        "v1": with_lint(checks(0), generic),  # tests fixed, lint still failing in an unknown way
+    }
+    result = Harness(tmp_path, rules, Config(max_attempts=1), answers=["v1"]).run()
+    assert result.status == "partially_fixed"
+
+
+def test_the_baseline_comes_from_the_original_even_when_its_build_fails(tmp_path):
+    broken = [
+        CheckResult(
+            stage="build", passed=False, failures=[Failure(kind="build", message="SyntaxError")]
+        )
+    ]
+    broken.append(CheckResult(stage="lint", passed=False, failures=[BASELINE_LINT]))
+    rules = {"bug": broken, "ok": with_lint(checks(0), BASELINE_LINT)}
+    assert Harness(tmp_path, rules, answers=["ok"]).run().status == "fixed"

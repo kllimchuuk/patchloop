@@ -54,10 +54,18 @@ def make_workspace(project: Path, parent: Path | None = None, copy_env: bool = F
     _created.add(root)
     try:
         _copy(project, root, copy_env)
-    except BaseException:
-        remove_workspace(root)  # a half-made copy of the project must not stay in /tmp
+    except BaseException as exc:
+        _discard(root, exc)  # a half-made copy of the project must not stay in /tmp
         raise
     return root
+
+
+def _discard(root: Path, cause: BaseException) -> None:
+    """Remove a half-made copy; if that fails too, say so on the original error."""
+    try:
+        remove_workspace(root)
+    except OSError as exc:
+        cause.add_note(f"the partial copy {root} was not removed: {exc}")
 
 
 def _copy(project: Path, root: Path, copy_env: bool) -> None:

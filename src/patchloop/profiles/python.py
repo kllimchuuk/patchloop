@@ -43,6 +43,9 @@ MISSING_MODULE_RE = re.compile(r"No module named '([\w.]+)'")
 CHECK_CONFIG = {
     "conftest.py",
     "pytest.ini",
+    ".pytest.ini",
+    "pytest.toml",  # pytest 9 reads it first
+    ".pytest.toml",
     "tox.ini",
     "setup.cfg",
     "pyproject.toml",

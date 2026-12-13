@@ -105,3 +105,15 @@ def test_secret_files_beyond_dotenv_are_left_out_by_default(tmp_path, name):
     work = make_workspace(project, parent=tmp_path)
     assert not (work / name).exists()
     remove_workspace(work)
+
+
+def test_removal_never_changes_the_mode_of_a_linked_directory_outside(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside.chmod(0o555)
+    project = write_files(tmp_path / "proj", {"a.py": "x = 1\n"})
+    work = make_workspace(project, parent=tmp_path)
+    (work / "link").symlink_to(outside, target_is_directory=True)
+    remove_workspace(work)
+    assert oct(outside.stat().st_mode & 0o777) == oct(0o555)
+    outside.chmod(0o755)

@@ -44,7 +44,9 @@ def run_checks(
     image: str,
     workdir: Path,
 ) -> list[CheckResult]:
-    """Build, then lint, then tests. A failed build stops the run: the rest would only repeat it.
+    """Build, then lint, then tests. A failed build skips the tests (they would only repeat it),
+    not the lint: lint reads the code without running it, and its findings on the original code
+    are the baseline of the run (decision 34).
 
     A failed lint does not stop the tests, since the Programmer needs both. Only the variables
     in `setup.env` reach the container, never the host's environment.
@@ -56,6 +58,6 @@ def run_checks(
         )
         result = profile.parse_check(stage, raw, config.loop.tail_lines)
         results.append(result)
-        if stage == "build" and not result.passed:
+        if stage == "lint" and not results[0].passed:
             break
     return results

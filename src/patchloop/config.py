@@ -118,7 +118,9 @@ def with_project(config: Config, project: Path) -> Config:
     the same way, key by key. Any other key in the project's file is an error.
     """
     path = project / CONFIG_FILE
-    if path.is_symlink() or not path.is_file():
+    if path.is_symlink():
+        raise ConfigError(f"{path} is a symbolic link; a project's file must be a regular file")
+    if not path.is_file():
         return config
     raw = _read_mapping(path)
     foreign = sorted(set(raw) - set(PROJECT_KEYS))

@@ -116,8 +116,13 @@ def _check_patch(
     files: Sequence[ContextFile],
     protected: Collection[str],
     frozen: Frozen | None,
+    original: Path | None = None,
 ) -> str | None:
-    """Why the patch must not be applied, or None. The model never overwrites unseen code."""
+    """Why the patch must not be applied, or None. The model never overwrites unseen code.
+
+    Whether a path is an existing file for `frozen` is judged on the `original` code: a test file
+    an earlier attempt added may be refined, a test of the project may not.
+    """
     full = {f.path for f in files if f.whole}
     changed = False
     for path, content in patch.files.items():
@@ -127,7 +132,8 @@ def _check_patch(
             return str(exc)
         if path in protected and current != content:
             return f"the patch changes {path}, a generated test that must not be edited"
-        if frozen is not None and (why := frozen(path, current is not None)):
+        existed = current is not None if original is None else _exists(original, path)
+        if frozen is not None and (why := frozen(path, existed)):
             return why
         if current is not None and path not in full:
             return f"the patch rewrites {path}, which was not shown in full"
@@ -149,6 +155,10 @@ def _without_echoes(workdir: Path, patch: Patch) -> Patch:
     if len(kept) == len(patch.files) or not kept:
         return patch  # nothing dropped, or nothing left (then "changes nothing")
     return Patch(files=kept, explanation=patch.explanation)
+
+
+def _exists(root: Path, path: str) -> bool:
+    return read_or_none(root, path) is not None
 
 
 def _same(workdir: Path, path: str, content: str) -> bool:
@@ -198,5 +208,5 @@ def propose_patch(
         except PatchError as exc:
             return ProgrammerResult(None, str(exc))
     patch = _without_echoes(workdir, patch)
-    problem = _check_patch(workdir, patch, files, protected, frozen)
+    problem = _check_patch(workdir, patch, files, protected, frozen, original)
     return ProgrammerResult(None, problem) if problem else ProgrammerResult(patch)

@@ -126,3 +126,13 @@ def test_a_project_file_may_not_set_other_keys(tmp_path):
 
 def test_no_project_file_keeps_the_config(tmp_path):
     assert with_project(Config(), tmp_path) == Config()
+
+
+def test_a_symlinked_project_file_is_an_error_not_ignored(tmp_path):
+    outside = tmp_path / "outside.yml"
+    outside.write_text("test: pytest\n", encoding="utf-8")
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "patchloop.yml").symlink_to(outside)
+    with pytest.raises(ConfigError, match="link"):
+        with_project(Config(), project)

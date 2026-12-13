@@ -66,7 +66,8 @@ TesterOutcome = Literal["accepted", "basic_passed", "no_test", "timeout"]
 
 
 def prompt_version() -> str:
-    """Fingerprint of every prompt text the agents send, stored with each run (SPEC §12)."""
+    """Fingerprint of the agents' system prompts and Tester goals, stored with each run
+    (SPEC §12). The user-message layout is not in it: change it together with a system prompt."""
     parts = [programmer.SYSTEM_PROMPT, tester.SYSTEM_PROMPT, *sorted(tester.GOALS.values())]
     return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()[:12]
 
@@ -178,7 +179,8 @@ class Engine:
 
     def check_original(self, state: RunState) -> RunState:
         raw = self._run_checks()
-        baseline = [lint_key(f) for r in raw if r.stage == "lint" for f in r.failures]
+        # only parsed findings: an unparsed failure ("exit code 1") would match any later one
+        baseline = [lint_key(f) for r in raw if r.stage == "lint" for f in r.failures if f.symbol]
         results = drop_baseline(raw, baseline)
         missing = self.lang_profile.missing_modules(results, self.work)
         if missing:  # an environment problem: the Programmer would only delete the import
