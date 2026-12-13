@@ -183,3 +183,11 @@ def test_an_unchanged_copy_of_an_existing_test_is_dropped_not_refused(project):
     frozen = PythonProfile().refuses_change
     result = propose_patch(FakeLLMClient([echo]), project, [FAILURE], LOOP, frozen=frozen)
     assert result.patch is not None and list(result.patch.files) == ["pkg/calc.py"]
+
+
+def test_a_new_file_that_only_repeats_the_explanation_is_dropped(project):
+    """Seen with qwen3.5:9b: the explanation also came back as a file named `explanation`."""
+    why = "add subtracted instead of adding."
+    answer = Patch(files={**FIX.files, "explanation": why}, explanation=why)
+    result = propose_patch(FakeLLMClient([answer]), project, [FAILURE], LOOP)
+    assert result.patch is not None and list(result.patch.files) == ["pkg/calc.py"]

@@ -137,9 +137,14 @@ def _check_patch(
 
 def _without_echoes(workdir: Path, patch: Patch) -> Patch:
     """A model often returns files unchanged next to its fix (the read-only test, an existing
-    test): drop those copies, so only real changes are checked and applied."""
+    test), and a small model sometimes repeats its explanation as a new file: drop those, so
+    only real changes are checked and applied."""
+    said = patch.explanation.strip()
     kept = {
-        path: content for path, content in patch.files.items() if not _same(workdir, path, content)
+        path: content
+        for path, content in patch.files.items()
+        if not _same(workdir, path, content)
+        and not (said and content.strip() == said and read_or_none(workdir, path) is None)
     }
     if len(kept) == len(patch.files) or not kept:
         return patch  # nothing dropped, or nothing left (then "changes nothing")
