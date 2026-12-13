@@ -8,6 +8,7 @@ against the real format and not against text we wrote ourselves:
 - pytest_fail.txt: `pytest -x -q` with one failing assertion; pytest_fail_all.txt: without `-x`
 - pytest_import.txt: a test module whose import fails (collection error)
 - pytest_syntax.txt: a collected module with a syntax error
+- pytest_stdlib_frame.txt: an exception raised in the standard library (banners shortened)
 """
 
 from pathlib import Path
@@ -166,3 +167,10 @@ def test_a_message_that_pytest_cut_to_dots_is_read_from_the_report():
         7,
         "test_mean_with_a_long_name_here",
     )
+
+
+def test_a_frame_outside_the_workspace_never_lends_its_line_to_the_test_file():
+    """pytest_stdlib_frame.txt: `json.loads` raises inside the standard library."""
+    (failure,) = _run("tests", "pytest_stdlib_frame.txt").failures
+    assert (failure.file, failure.line) == ("app.py", 5)  # the last frame inside /work
+    assert failure.message.startswith("json.decoder.JSONDecodeError")

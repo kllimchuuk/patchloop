@@ -83,3 +83,9 @@ def test_generated_test_rejects_unknown_fields():
 
     with pytest.raises(ValidationError):
         GeneratedTest(path="a", content="b", output="c", extra="d")
+
+
+@pytest.mark.parametrize("path", [".Git/config", "pkg/.GIT/hooks/x"])
+def test_git_directories_are_refused_in_any_letter_case(path):
+    with pytest.raises(ValidationError, match=".git"):
+        Patch(files={path: "x"}, explanation="e")

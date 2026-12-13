@@ -1,4 +1,5 @@
 import pytest
+from support.projects import write_files
 
 from patchloop.sandbox import make_workspace, remove_workspace, workspace
 
@@ -72,3 +73,34 @@ def test_env_files_are_left_out_by_default(tmp_path):
 def test_missing_project_is_an_error(tmp_path):
     with pytest.raises(FileNotFoundError):
         make_workspace(tmp_path / "nope")
+
+
+def test_directories_made_read_only_in_the_sandbox_are_removed(tmp_path):
+    project = write_files(tmp_path / "proj", {"a.py": "x = 1\n"})
+    work = make_workspace(project, parent=tmp_path)
+    locked = work / "locked" / "deeper"
+    locked.mkdir(parents=True)
+    (locked / "f.txt").write_text("x")
+    locked.chmod(0o555)
+    (work / "locked").chmod(0)  # not even listable
+    remove_workspace(work)
+    assert not work.exists()
+
+
+def test_a_failed_copy_leaves_no_temp_directory(tmp_path):
+    project = write_files(tmp_path / "proj", {"a.py": "x = 1\n", "b.py": "y = 2\n"})
+    (project / "b.py").chmod(0)
+    parent = tmp_path / "ws"
+    parent.mkdir()
+    with pytest.raises(OSError):
+        make_workspace(project, parent=parent)
+    (project / "b.py").chmod(0o644)
+    assert list(parent.iterdir()) == []
+
+
+@pytest.mark.parametrize("name", [".envrc", ".netrc", ".pypirc", "secrets.env", "prod.env"])
+def test_secret_files_beyond_dotenv_are_left_out_by_default(tmp_path, name):
+    project = write_files(tmp_path / "proj", {"a.py": "x = 1\n", name: "TOKEN=1\n"})
+    work = make_workspace(project, parent=tmp_path)
+    assert not (work / name).exists()
+    remove_workspace(work)

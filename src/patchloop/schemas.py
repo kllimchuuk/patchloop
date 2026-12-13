@@ -60,7 +60,7 @@ class Patch(_Contract):
             parts = name.split("/")  # PurePosixPath would hide "." and "//"
             if path.is_absolute() or ".." in parts or "." in parts or "" in parts:
                 raise ValueError(f"path must be relative and inside the project: {name!r}")
-            if ".git" in path.parts:
+            if any(part.lower() == ".git" for part in path.parts):  # macOS ignores case
                 raise ValueError(f"path must not touch .git: {name!r}")
         return files
 

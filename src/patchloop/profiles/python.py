@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 from patchloop.config import Config
+from patchloop.patching import PatchError, resolve_inside
 from patchloop.profiles.base import ProfileError, ProjectSetup, TestVerdict
 from patchloop.profiles.python_errors import Stage, parse_check
 from patchloop.sandbox.runner import ExecResult
@@ -36,10 +37,18 @@ NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*")
 INCLUDE_RE = re.compile(r"^\s*(?:-r|--requirement)\s*=?\s*(\S+)")
 
 
+def _inside(project: Path, relative: str) -> Path | None:
+    try:
+        return resolve_inside(project, relative)
+    except PatchError:
+        return None
+
+
 def _read(project: Path, relative: str) -> bytes | None:
-    """Read a regular file inside the project; symlinks and big files are ignored."""
-    path = project / relative
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_MANIFEST_BYTES:
+    """Read a regular file inside the project; big files and a symlink anywhere in the path are
+    ignored, since the image build that receives the file has network access."""
+    path = _inside(project, relative)
+    if path is None or not path.is_file() or path.stat().st_size > MAX_MANIFEST_BYTES:
         return None
     return path.read_bytes()
 

@@ -95,6 +95,14 @@ def _read_issue(issue: str | None, issue_file: Path | None) -> str | None:
     return text.strip() if text is not None else None
 
 
+def _is_inside(path: Path, project: Path) -> bool:
+    """`path` is the project or lies in it; compared as directories on disk, since a
+    case-insensitive filesystem (macOS) accepts another spelling of the same folder."""
+    return any(
+        candidate.exists() and candidate.samefile(project) for candidate in (path, *path.parents)
+    )
+
+
 def _summary(checks: list[CheckResult]) -> str:
     parts = []
     for check in checks:
@@ -174,7 +182,11 @@ def _show(result: RunResult, run_id: str | None) -> None:
 def _run_with_clients(project: Path, config: Config, issue: str | None) -> RunResult:
     llm, docker_client = build_clients(config)
     console.print(Text(f"Fixing {project}"), soft_wrap=True)
-    return run_fix(project, config, llm, docker_client, issue, on_step=_progress)
+    return run_fix(project, config, llm, docker_client, issue, on_step=_progress, on_leftover=_warn)
+
+
+def _warn(message: str) -> None:
+    console.print(Text("warning ", style="yellow") + Text(message))
 
 
 @app.command()
@@ -196,7 +208,7 @@ def fix(
     except ConfigError as exc:
         raise _fail(f"config: {exc}") from exc
     runs_dir = cfg.runs_dir.expanduser().resolve()
-    if runs_dir == project or project in runs_dir.parents:
+    if _is_inside(runs_dir, project):
         raise _fail(f"runs_dir {runs_dir} is inside the project: the project must stay untouched")
     problems = [item for item in run_checks(cfg) if not item.ok]
     for item in problems:

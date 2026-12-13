@@ -266,3 +266,46 @@ def test_a_patch_that_drops_the_final_newline_gets_it_back(tmp_path):
     result = h.engine.run(None)
     assert result.status == "fixed"
     assert "+ok\n" in result.diff and "No newline" not in result.diff
+
+
+def test_a_patch_that_only_drops_the_final_newline_changes_nothing_so_it_is_never_fixed(tmp_path):
+    plan = TestPlan(content="def test_x(): pass\n", explanation="x")
+    h = Harness(
+        tmp_path,
+        {"bug\n": checks(0)},
+        Config(max_attempts=1, max_test_attempts=1),
+        issue="add() is wrong",
+        answers=[plan, "bug"],  # the original text without its final newline
+        test_file=lambda calc, test: checks(0)[2],
+    )
+    (h.project / SOURCE).write_text("bug\n", encoding="utf-8")
+    result = h.engine.run(h.issue)
+    assert (result.status, result.diff) == ("not_fixed", "")
+
+
+def test_a_patch_path_below_an_existing_file_is_a_spent_attempt(tmp_path):
+    nested = Patch(files={f"{SOURCE}/x.py": "x = 1\n"}, explanation="nested")
+    h = Harness(tmp_path, {"bug": checks(2), "ok": checks(0)}, answers=[nested, "ok"])
+    result = h.run()
+    assert (result.status, result.best_attempt) == ("fixed", 1)
+    assert f"{SOURCE}/x.py" in h.llm.calls[1][1]["content"]  # the refusal is in the history
+
+
+def test_a_workspace_that_cannot_be_removed_keeps_the_result_and_is_reported(tmp_path, monkeypatch):
+    import patchloop.graph as graph_module
+
+    real_remove = graph_module.remove_workspace
+
+    def stuck(path):
+        if path == h.engine.work:
+            raise PermissionError(f"cannot remove {path}")
+        real_remove(path)
+
+    h = Harness(tmp_path, {"bug": checks(2), "ok": checks(0)}, answers=["ok"])
+    leftovers = []
+    h.engine.on_leftover = leftovers.append
+    monkeypatch.setattr(graph_module, "remove_workspace", stuck)
+    assert h.engine.run(None).status == "fixed"
+    assert not h.engine.base.exists()  # the other copy is still removed
+    assert len(leftovers) == 1 and str(h.engine.work) in leftovers[0]
+    real_remove(h.engine.work)

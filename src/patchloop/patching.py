@@ -21,13 +21,20 @@ class PatchError(RuntimeError):
     """The patch cannot be applied or compared safely."""
 
 
-def _resolve(root: Path, relative: str) -> Path:
-    """`root/relative`, refusing symlinks anywhere along the way (the file itself may be absent)."""
+def resolve_inside(root: Path, relative: str) -> Path:
+    """`root/relative`, refusing symlinks anywhere along the way (the file itself may be absent).
+
+    A parent that exists but is not a directory is refused too: writing `pkg/calc.py/x.py` where
+    `pkg/calc.py` is a file would fail half-way, after other files of the patch were written.
+    """
     current = root
-    for part in Path(relative).parts:
+    parts = Path(relative).parts
+    for index, part in enumerate(parts):
         current = current / part
         if current.is_symlink():
             raise PatchError(f"{relative}: path goes through a symlink")
+        if index < len(parts) - 1 and current.exists() and not current.is_dir():
+            raise PatchError(f"{relative}: {'/'.join(parts[: index + 1])} is not a directory")
     return current
 
 
@@ -46,14 +53,14 @@ def apply_patch(workdir: Path, patch: Patch) -> None:
     """Write whole files into `workdir`. Paths are checked first: a bad one writes nothing."""
     prepared: dict[str, bytes] = {}
     for relative, content in patch.files.items():
-        if _resolve(workdir, relative).is_dir():
+        if resolve_inside(workdir, relative).is_dir():
             raise PatchError(f"{relative}: is a directory")
         try:
             prepared[relative] = content.encode("utf-8")
         except UnicodeEncodeError as exc:
             raise PatchError(f"{relative}: content is not valid text") from exc
     for relative, data in prepared.items():
-        target = _resolve(workdir, relative)
+        target = resolve_inside(workdir, relative)
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
         except OSError as exc:  # e.g. a file where a directory is needed
@@ -69,7 +76,7 @@ def apply_patch(workdir: Path, patch: Patch) -> None:
 
 def read_text(root: Path, relative: str) -> str | None:
     """File text, or None if it does not exist; symlinks and non-UTF-8 files are errors."""
-    path = _resolve(root, relative)
+    path = resolve_inside(root, relative)
     if not path.exists():
         return None
     if not path.is_file():
@@ -132,7 +139,7 @@ def restore_files(original: Path, workdir: Path, paths: Iterable[str]) -> None:
         text = read_text(original, relative)
         parent = os.path.dirname(relative)
         if parent:
-            _resolve(workdir, parent)  # before touching anything: no symlinked directories
+            resolve_inside(workdir, parent)  # before touching anything: no symlinked directories
         target = workdir / relative
         if target.is_symlink() or (text is None and target.is_file()):
             target.unlink()

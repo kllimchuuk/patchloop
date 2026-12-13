@@ -30,7 +30,6 @@ from patchloop.llm.client import LLMClient
 from patchloop.patching import (
     PatchError,
     apply_patch,
-    keep_final_newline,
     make_diff,
     patch_hash,
     restore_files,
@@ -106,6 +105,15 @@ def _signature(checks: list[CheckResult]) -> frozenset[tuple[Any, ...]]:
     return frozenset((f.kind, f.file, f.line, f.message) for f in all_failures(checks))
 
 
+def _remove(path: Path) -> str | None:
+    """None when `path` is gone, else what to tell the user."""
+    try:
+        remove_workspace(path)
+    except OSError as exc:
+        return f"temporary copy {path} was not removed ({exc}); delete it by hand"
+    return None
+
+
 @dataclass
 class Engine:
     project: Path
@@ -118,6 +126,7 @@ class Engine:
     test_file_fn: Callable[..., CheckResult] = run_test_file
     image_fn: Callable[..., str] = ensure_image
     on_step: Callable[[str, RunState], None] | None = None  # (node, its state update), live
+    on_leftover: Callable[[str], None] | None = None  # a temporary copy that could not be removed
     # set by run()/prepare
     base: Path = field(init=False)
     work: Path = field(init=False)
@@ -271,6 +280,7 @@ class Engine:
             history=history,
             language=self.config.language,
             protected=list(repro),
+            original=self.base,
         )
         if outcome.patch is None:  # a spent attempt: nothing to apply or check
             attempt = Attempt(index=len(attempts), patch_hash="")
@@ -281,9 +291,7 @@ class Engine:
                 "new_patch": None,
                 "route": "decide",
             }
-        patch = outcome.patch.model_copy(
-            update={"files": keep_final_newline(self.base, outcome.patch.files)}
-        )
+        patch = outcome.patch
         merged = {**best_files, **patch.files}
         return {"new_patch": patch, "merged_files": merged, "route": "apply"}
 
@@ -432,8 +440,16 @@ class Engine:
         try:
             return self._run_graph(issue)
         finally:
-            remove_workspace(self.work)
-            remove_workspace(self.base)
+            self._remove_copies()
+
+    def _remove_copies(self) -> None:
+        """Remove both copies. One that cannot be removed is reported to `on_leftover` and does
+        not hide the result; without a callback it is an error, after both removals were tried."""
+        left = [message for path in (self.work, self.base) if (message := _remove(path))]
+        if left and self.on_leftover is None:
+            raise RuntimeError("; ".join(left))
+        for message in left:
+            self.on_leftover(message)
 
 
 def run_fix(

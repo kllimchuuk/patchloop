@@ -189,3 +189,11 @@ def test_one_file_always_runs_with_plain_pytest_even_if_the_project_test_command
 
 def test_pytest_gets_a_wide_terminal_so_it_does_not_cut_failure_lines(tmp_path):
     assert _setup(tmp_path, {"requirements.txt": ""}).env["COLUMNS"] == "1000"
+
+
+def test_a_manifest_is_not_read_through_a_symlinked_directory(tmp_path):
+    outside = write_files(tmp_path / "outside", {"creds.txt": "SECRET=1\n"})
+    project = write_files(tmp_path / "proj", {"requirements.txt": "-r conf/creds.txt\n"})
+    (project / "conf").symlink_to(outside, target_is_directory=True)
+    setup = PythonProfile().setup(project, Config())
+    assert "conf/creds.txt" not in setup.manifests

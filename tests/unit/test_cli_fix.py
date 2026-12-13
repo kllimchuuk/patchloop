@@ -234,3 +234,14 @@ def test_the_original_project_is_untouched_by_a_real_engine_run(setup, monkeypat
     assert "attempt 1: build ok, lint ok, tests ok" in result.output
     assert "stopping: success" in result.output
     assert tree_hash(setup.project) == before
+
+
+def test_a_runs_dir_inside_the_project_spelled_in_other_letter_case_is_refused(setup, tmp_path):
+    swapped = Path(str(setup.project).swapcase())
+    if not swapped.exists():
+        pytest.skip("the filesystem is case-sensitive")
+    config = tmp_path / "inside.yml"
+    config.write_text(f"runs_dir: {swapped}/runs\n", encoding="utf-8")
+    result = runner.invoke(app, ["fix", str(setup.project), "--config", str(config)])
+    assert result.exit_code == 2 and "inside the project" in result.output
+    assert setup.calls.args is None

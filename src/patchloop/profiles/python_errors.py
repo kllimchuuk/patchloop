@@ -114,7 +114,10 @@ def _locate(body: list[str]) -> tuple[str | None, int | None]:
     for raw in reversed(body):
         match = PYTEST_FRAME_RE.match(raw)
         if match:
-            return relative_path(match.group(1)), int(match.group(2))
+            file = relative_path(match.group(1))
+            if file is not None:
+                return file, int(match.group(2))
+            break  # raised outside the project: its line belongs to another file
     for raw in body:  # a SyntaxError in a collected module names its own file
         match = PYTEST_FILE_RE.match(raw)
         if match:

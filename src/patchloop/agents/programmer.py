@@ -11,7 +11,7 @@ from pathlib import Path
 from patchloop.config import LoopConfig
 from patchloop.context.files import ContextFile, gather_context
 from patchloop.llm.client import LLMClient, LLMInvalidAnswer, Messages
-from patchloop.patching import PatchError, read_text
+from patchloop.patching import PatchError, keep_final_newline, read_text
 from patchloop.schemas import Failure, Patch
 
 MAX_FAILURES = 10
@@ -156,6 +156,10 @@ def _same(workdir: Path, path: str, content: str) -> bool:
         return False
 
 
+def _with_final_newlines(original: Path, patch: Patch) -> Patch:
+    return Patch(files=keep_final_newline(original, patch.files), explanation=patch.explanation)
+
+
 def propose_patch(
     llm: LLMClient,
     workdir: Path,
@@ -167,9 +171,12 @@ def propose_patch(
     review_comments: Sequence[str] = (),
     language: str = "en",
     protected: Collection[str] = (),
+    original: Path | None = None,
 ) -> ProgrammerResult:
     """Ask the model for a fix. An unusable answer is a spent attempt, not a crash.
 
+    `original` is the pristine copy: a final newline the model dropped from one of its files is
+    put back first, so a patch that differs only by that newline counts as changing nothing.
     An unreachable model is not caught here: that is a configuration error and ends the run.
     """
     files = gather_context(
@@ -184,6 +191,11 @@ def propose_patch(
         patch = llm.complete(messages, Patch)
     except LLMInvalidAnswer as exc:
         return ProgrammerResult(None, str(exc))
+    if original is not None:
+        try:
+            patch = _with_final_newlines(original, patch)
+        except PatchError as exc:
+            return ProgrammerResult(None, str(exc))
     patch = _without_echoes(workdir, patch, protected)
     problem = _check_patch(workdir, patch, files, protected)
     return ProgrammerResult(None, problem) if problem else ProgrammerResult(patch)
