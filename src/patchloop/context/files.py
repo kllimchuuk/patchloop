@@ -84,7 +84,10 @@ def project_sources(workdir: Path) -> list[str]:
     found = []
     for directory, subdirs, names in os.walk(workdir, followlinks=False):
         subdirs[:] = sorted(
-            d for d in subdirs if not d.startswith(".") and d not in SKIPPED_DIRS
+            d
+            for d in subdirs
+            if not d.startswith(".")
+            and d not in SKIPPED_DIRS
             and not (Path(directory) / d).is_symlink()
         )
         base = Path(directory).relative_to(workdir)

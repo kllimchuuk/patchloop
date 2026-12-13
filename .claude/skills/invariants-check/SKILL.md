@@ -5,7 +5,28 @@ description: Checklist of the patchloop invariants (sandbox only, original untou
 
 # Invariant checklist
 
-For each item answer pass, fail or not touched, and point at the code or test that proves it. The sources are `docs/SPEC.md` (sections given per row), `CLAUDE.md` and the numbered entries in `docs/DECISIONS.md`.
+Start from `git diff origin/main...HEAD --name-only`. Check an invariant in depth only when a changed path matches its trigger below; mark the others "not touched" and name the trigger that did not fire. For each checked item answer pass or fail, and point at the code or test that proves it. The sources are `docs/SPEC.md` (sections given per row), `CLAUDE.md` and the numbered entries in `docs/DECISIONS.md`.
+
+## Triggers
+
+Paths are under `src/patchloop/` unless said otherwise.
+
+| ID | Triggered by a change in |
+|---|---|
+| P1 | `sandbox/`, `checks.py`, `environment.py`, `runs.py`, any new `subprocess` |
+| P2 | `sandbox/workspace.py`, `graph.py`, `runs.py`, `patching.py` |
+| P3 | `patching.py`, `schemas.py`, `context/`, `agents/` |
+| P4 | `graph.py`, `agents/`, `schemas.py` |
+| P5 | `graph.py`, `agents/`, `llm/`, `config.py`, `sandbox/` |
+| P6 | `agents/tester.py`, `agents/programmer.py`, `graph.py` |
+| P7 | `llm/`, `sandbox/`, `environment.py`, `config.py` |
+| P8 | `schemas.py`, `graph.py`, `runs.py` |
+| P9 | `config.py`, `profiles/`, any new number, image name or command |
+| P10 | `tests/` |
+| P11 | `graph.py`, `cli.py`, `runs.py`, `schemas.py` |
+| P12 | `sandbox/`, `config.py`, `runs.py`, logging or record writing |
+
+## Invariants
 
 | ID | Invariant (source) | Look for | Red flag |
 |---|---|---|---|
@@ -31,3 +52,11 @@ Checks that apply to every diff:
 - A prompt tuned to make one example pass (a measured failure is reported, not hidden).
 - A number in a report or doc without the command it came from.
 - A docs file that no longer matches the code (SPEC, DECISIONS, `.env.example`).
+- A `try` block with more than one simple statement, or a function that is a bare stub (`tests/guards/` checks both); a function that does several things (judged in review).
+- A changed gate (`CLAUDE.md`, `.claude/`, `tests/guards/`, `tests/hooks/`, `.github/`, DECISIONS) that loosens a rule without a DECISIONS entry.
+
+## Lessons from missed findings
+
+A pattern goes here when the owner's pull request review or a revert caught something this checklist missed, it appeared in at least two pull requests, and it can be spotted from a diff. Each line names the pull requests it came from. When an entry no longer applies, delete it.
+
+None yet.

@@ -11,6 +11,7 @@ import re
 import secrets
 import subprocess
 import tempfile
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
@@ -51,6 +52,12 @@ def _check_id(run_id: str) -> None:
         raise RunRecordError(f"invalid run id {run_id!r}: expected YYYYMMDD-HHMMSS-xxxx")
 
 
+def _write_atomically(handle: int, temp: str, target: Path, text: str) -> None:
+    with os.fdopen(handle, "w", encoding="utf-8") as out:
+        out.write(text)
+    os.replace(temp, target)  # atomic: `apply` never sees half a record
+
+
 def save_record(runs_dir: Path, record: RunRecord) -> Path:
     """Write `<runs_dir>/<run_id>/record.json`; an existing run is never overwritten."""
     _check_id(record.run_id)
@@ -62,13 +69,24 @@ def save_record(runs_dir: Path, record: RunRecord) -> Path:
     target = folder / RECORD_FILE
     handle, temp = tempfile.mkstemp(dir=folder, suffix=".tmp")
     try:
-        with os.fdopen(handle, "w", encoding="utf-8") as out:
-            out.write(record.model_dump_json(indent=2))
-        os.replace(temp, target)  # atomic: `apply` never sees half a record
+        _write_atomically(handle, temp, target, record.model_dump_json(indent=2))
     except BaseException:
         Path(temp).unlink(missing_ok=True)
         raise
     return target
+
+
+def _parse_record(path: Path, run_id: str) -> RunRecord:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    version = data.get("schema_version")
+    if version != SCHEMA_VERSION:
+        raise RunRecordError(
+            f"run {run_id} has schema version {version}, this patchloop reads {SCHEMA_VERSION}"
+        )
+    record = RunRecord.model_validate(data)
+    if record.run_id != run_id:
+        raise RunRecordError(f"run id {record.run_id} in the record does not match {run_id}")
+    return record
 
 
 def load_record(runs_dir: Path, run_id: str) -> RunRecord:
@@ -77,16 +95,7 @@ def load_record(runs_dir: Path, run_id: str) -> RunRecord:
     if not path.is_file():
         raise RunRecordError(f"no run {run_id} in {runs_dir}")
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        version = data.get("schema_version")
-        if version != SCHEMA_VERSION:
-            raise RunRecordError(
-                f"run {run_id} has schema version {version}, this patchloop reads {SCHEMA_VERSION}"
-            )
-        record = RunRecord.model_validate(data)
-        if record.run_id != run_id:
-            raise RunRecordError(f"run id {record.run_id} in the record does not match {run_id}")
-        return record
+        return _parse_record(path, run_id)
     except RunRecordError:
         raise
     except (OSError, ValueError, AttributeError, ValidationError) as exc:
@@ -187,6 +196,17 @@ def diff_paths(diff: str) -> list[str]:
     return sorted(changed)
 
 
+def _apply_diff(git: Callable, project: Path, diff: str) -> None:
+    applied = git(project, "apply", "-", input=diff)
+    if applied.returncode != 0:
+        raise ApplyError(f"git apply failed: {applied.stderr.strip()}")
+
+
+def _drop_branch(git: Callable, project: Path, back: list[str], branch: str) -> None:
+    git(project, *back)
+    git(project, "branch", "-D", branch)
+
+
 def apply_record(record: RunRecord, git_timeout_s: float | None = None) -> list[str]:
     """Put the stored fix on the branch `patchloop/<run_id>` as an unstaged working-tree change.
 
@@ -227,14 +247,11 @@ def apply_record(record: RunRecord, git_timeout_s: float | None = None) -> list[
     if created.returncode != 0:
         raise ApplyError(f"cannot create branch {branch}: {created.stderr.strip()}")
     try:
-        applied = git(project, "apply", "-", input=diff)
-        if applied.returncode != 0:
-            raise ApplyError(f"git apply failed: {applied.stderr.strip()}")
+        _apply_diff(git, project, diff)
     except ApplyError as exc:
         back = ["switch", current] if current else ["switch", "--detach", head]
         try:
-            git(project, *back)
-            git(project, "branch", "-D", branch)
+            _drop_branch(git, project, back, branch)
         except ApplyError as again:  # keep the original error; say what may be left behind
             raise ApplyError(
                 f"{exc} (rollback failed: {again}; branch {branch} may be left behind)"

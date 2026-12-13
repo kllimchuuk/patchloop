@@ -135,9 +135,7 @@ def propose_test(
         max_file_chars=loop.max_file_chars,
         excerpt_lines=loop.excerpt_lines,
     )
-    messages = build_messages(
-        mode, code_section(files), issue, path, framework, language, previous
-    )
+    messages = build_messages(mode, code_section(files), issue, path, framework, language, previous)
     try:
         return TesterResult(llm.complete(messages, TestPlan))
     except LLMInvalidAnswer as exc:

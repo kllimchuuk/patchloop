@@ -9,11 +9,16 @@ from patchloop.config import Config
 def docker_client():
     """A live Docker client with the default base image present; skips when there is none."""
     try:
-        client = docker.from_env()
-        client.ping()
-        client.images.pull(Config().sandbox.base_image)
+        client = _connect_docker()
     except docker.errors.DockerException as exc:
         pytest.skip(f"Docker is not available: {exc}")
+    return client
+
+
+def _connect_docker() -> docker.DockerClient:
+    client = docker.from_env()
+    client.ping()
+    client.images.pull(Config().sandbox.base_image)
     return client
 
 

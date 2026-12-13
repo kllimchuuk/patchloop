@@ -21,6 +21,8 @@ COMMANDS = (
     re.compile(rf"git (?:{GIT_READ_ONLY})(?: .*)?"),
     re.compile(r"git branch(?: (?:--show-current|-a|-r|-vv|--list))?"),
     re.compile(r"uv run ruff check(?: .*)?"),
+    # the flag must come first: after `--` ruff reads "--check" as a file name and writes
+    re.compile(r"uv run ruff format (?:--check|--diff)(?: .*)?"),
     re.compile(r"uv run pytest(?: .*)?"),
 )
 
@@ -48,7 +50,8 @@ DENIED_SHORT_ARGUMENTS = ("-O", "-o")
 def deny(reason: str) -> None:
     print(
         f"{BLOCK}: {reason}. The reviewer may only run read-only git commands, "
-        "`uv run ruff check` and `uv run pytest`, optionally piped into head, tail, wc, "
+        "`uv run ruff check`, `uv run ruff format --check` and `uv run pytest`, "
+        "optionally piped into head, tail, wc, "
         "sort or uniq.",
         file=sys.stderr,
     )

@@ -224,7 +224,13 @@ def test_on_step_reports_every_node_with_its_state_update_in_order(tmp_path):
     h.engine.on_step = lambda node, update: events.append((node, update))
     h.run()
     assert [node for node, _ in events] == [
-        "prepare", "check_original", "fix", "apply", "check", "decide", "finish"
+        "prepare",
+        "check_original",
+        "fix",
+        "apply",
+        "check",
+        "decide",
+        "finish",
     ]
     updates = dict(events)
     assert updates["check_original"]["original"][-1].failing_tests == 2

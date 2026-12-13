@@ -16,12 +16,16 @@ from patchloop.llm.client import LiteLLMClient
 pytestmark = [pytest.mark.docker, pytest.mark.llm]
 
 
+def _pulled_models(base_url: str) -> dict:
+    with urllib.request.urlopen(f"{base_url}/api/tags", timeout=5) as response:
+        return json.load(response)
+
+
 @pytest.fixture(scope="module")
 def config():
     cfg = Config()
     try:
-        with urllib.request.urlopen(f"{cfg.llm.base_url}/api/tags", timeout=5) as response:
-            tags = json.load(response)
+        tags = _pulled_models(cfg.llm.base_url)
     except (OSError, ValueError) as exc:
         pytest.skip(f"Ollama is not reachable at {cfg.llm.base_url}: {exc}")
     wanted = cfg.llm.model.split("/", 1)[-1]

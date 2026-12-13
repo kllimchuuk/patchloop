@@ -80,23 +80,33 @@ def _build(client: Any, config: SandboxConfig, context: io.BytesIO, tag: str) ->
         timeout=config.prepare_timeout_s,
         container_limits={"memory": memory, "memswap": memory},
     )
-    tail: list[str] = []
     try:
-        for chunk in stream:
-            if "error" in chunk:
-                detail = "".join(tail[-20:]) + str(chunk["error"])
-                raise SandboxError(f"image build failed:\n{detail.strip()}")
-            if text := chunk.get("stream"):
-                tail.append(text)
-                del tail[:-20]
-            if time.monotonic() > deadline:
-                raise SandboxError(
-                    f"image build exceeded sandbox.prepare_timeout_s ({config.prepare_timeout_s} s)"
-                )
+        _follow_build(stream, config, deadline)
     finally:
         close = getattr(stream, "close", None)
         if close is not None:
             close()
+
+
+def _follow_build(stream: Any, config: SandboxConfig, deadline: float) -> None:
+    """Read the build output until it ends; stop on an error line or past the deadline."""
+    tail: list[str] = []
+    for chunk in stream:
+        if "error" in chunk:
+            detail = "".join(tail[-20:]) + str(chunk["error"])
+            raise SandboxError(f"image build failed:\n{detail.strip()}")
+        if text := chunk.get("stream"):
+            tail.append(text)
+            del tail[:-20]
+        if time.monotonic() > deadline:
+            raise SandboxError(
+                f"image build exceeded sandbox.prepare_timeout_s ({config.prepare_timeout_s} s)"
+            )
+
+
+def _build_and_confirm(client: Any, config: SandboxConfig, context: io.BytesIO, tag: str) -> None:
+    _build(client, config, context, tag)
+    client.images.get(tag)  # the build stream can end without an error line on failure
 
 
 def ensure_image(
@@ -110,15 +120,15 @@ def ensure_image(
     tag = image_tag(config, manifests, install_cmd)
     try:
         client.images.get(tag)
-        return tag
     except ImageNotFound:
         pass
     except (DockerException, RequestException) as exc:
         raise SandboxError(f"Docker is not available: {exc}") from exc
+    else:
+        return tag
     context = _build_context(render_dockerfile(config, manifests, install_cmd), manifests)
     try:
-        _build(client, config, context, tag)
-        client.images.get(tag)  # the build stream can end without an error line on failure
+        _build_and_confirm(client, config, context, tag)
     except ImageNotFound as exc:
         raise SandboxError(f"image build did not produce {tag}") from exc
     except RequestException as exc:
