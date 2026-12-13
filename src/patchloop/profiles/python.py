@@ -12,7 +12,7 @@ from patchloop.context.files import is_test_path
 from patchloop.patching import PatchError, resolve_inside
 from patchloop.profiles.base import ProfileError, ProjectSetup, TestVerdict
 from patchloop.profiles.python_errors import Stage, parse_check
-from patchloop.sandbox.runner import ExecResult
+from patchloop.sandbox.runner import WORKDIR, ExecResult
 from patchloop.schemas import CheckResult
 
 Variant = Literal["django", "fastapi", "generic"]
@@ -27,8 +27,8 @@ TEST_GROUPS = {"dev", "test", "tests", "testing"}  # extras that usually hold py
 # Phase 2 has no network, so the project is not installed: its files are put on the path.
 # Bytecode goes to the per-container /tmp, never into the workspace: a stale .pyc (same size, same
 # second as the patched source) would make the checks run the code from before the patch.
-BASE_ENV = {
-    "PYTHONPATH": "/work:/work/src",
+PYTHON_ENV = {
+    "PYTHONPATH": f"{WORKDIR}:{WORKDIR}/src",
     "PYTHONDONTWRITEBYTECODE": "1",
     "PYTHONPYCACHEPREFIX": "/tmp/pycache",
     # Without a terminal pytest assumes 80 columns and cuts the failure line of its summary to
@@ -153,7 +153,7 @@ def _is_project_module(workdir: Path, top: str) -> bool:
 
 def _variant(project: Path, names: set[str]) -> tuple[Variant, dict[str, str], list[str]]:
     """Framework variant, its environment and the extra tools to install next to pytest."""
-    env = dict(BASE_ENV)
+    env = dict(PYTHON_ENV)
     tools = ["pytest", "ruff"]  # what the profile itself runs
     manage = _read(project, "manage.py")
     if manage is not None:

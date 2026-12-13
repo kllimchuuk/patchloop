@@ -2,11 +2,12 @@ import os
 
 import pytest
 from support.fake_completion import ScriptedCompletion
+from support.fake_llm import FakeLLMClient
 from support.projects import make_buggy_project, write_files
 
 from patchloop.agents.tester import MAX_PATH_VARIANTS, PreviousTry, free_path, propose_test
 from patchloop.config import LlmConfig, LoopConfig
-from patchloop.llm.client import FakeLLMClient, LiteLLMClient
+from patchloop.llm.client import LiteLLMClient
 from patchloop.schemas import TestPlan
 
 LOOP = LoopConfig()

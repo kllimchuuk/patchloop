@@ -5,7 +5,6 @@ validation is retried once with the error, and a second failure raises `LLMError
 silent fallback: an unreachable model is an error with a clear message.
 """
 
-import json
 from collections.abc import Callable
 from typing import Any, Protocol, TypeVar
 
@@ -112,19 +111,3 @@ class LiteLLMClient:
             raise LLMError(
                 f"cannot get an answer from {self.config.model} at {self.config.base_url}: {exc}"
             ) from exc
-
-
-class FakeLLMClient:
-    """Test double with the same interface: returns prepared answers in order."""
-
-    def __init__(self, answers: list[BaseModel | dict]) -> None:
-        self._answers = list(answers)
-        self.calls: list[Messages] = []
-
-    def complete(self, messages: Messages, schema: type[T]) -> T:
-        self.calls.append(messages)
-        if not self._answers:
-            raise LLMError("FakeLLMClient has no prepared answers left")
-        answer = self._answers.pop(0)
-        data = answer.model_dump() if isinstance(answer, BaseModel) else answer
-        return schema.model_validate(json.loads(json.dumps(data)))

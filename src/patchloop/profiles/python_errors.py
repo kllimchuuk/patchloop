@@ -8,7 +8,7 @@ import posixpath
 import re
 from typing import Literal
 
-from patchloop.sandbox.runner import ExecResult
+from patchloop.sandbox.runner import WORKDIR, ExecResult
 from patchloop.schemas import CheckResult, Failure
 
 Stage = Literal["build", "lint", "tests"]
@@ -17,7 +17,6 @@ KIND: dict[str, Literal["build", "lint", "test"]] = {
     "lint": "lint",
     "tests": "test",
 }
-WORKDIR = "/work"
 PYTEST_NO_TESTS = 5  # pytest exit code: nothing collected, so nothing failed
 
 COMPILE_BLOCK_RE = re.compile(r"^\*\*\* Error compiling '(.+)'\.\.\.$")

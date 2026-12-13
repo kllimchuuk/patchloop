@@ -1,9 +1,10 @@
 import pytest
 from support.fake_completion import ScriptedCompletion
+from support.fake_llm import FakeLLMClient
 
 from patchloop.config import LlmConfig
 from patchloop.llm.cache import AnswerCache
-from patchloop.llm.client import FakeLLMClient, LiteLLMClient, LLMError, LLMInvalidAnswer
+from patchloop.llm.client import LiteLLMClient, LLMError, LLMInvalidAnswer
 from patchloop.schemas import Patch
 
 MESSAGES = [{"role": "user", "content": "fix it"}]

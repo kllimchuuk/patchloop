@@ -81,5 +81,5 @@ def check_ollama(
     return items
 
 
-def run_checks(config: Config) -> list[CheckItem]:
+def check_environment(config: Config) -> list[CheckItem]:
     return [check_python(), check_docker(config), *check_ollama(config)]

@@ -87,6 +87,14 @@ def read_text(root: Path, relative: str) -> str | None:
         raise PatchError(f"{relative}: not a UTF-8 text file") from exc
 
 
+def read_or_none(root: Path, relative: str) -> str | None:
+    """Like `read_text`, but an unreadable path (a link, not UTF-8, not a file) is None too."""
+    try:
+        return read_text(root, relative)
+    except PatchError:
+        return None
+
+
 def _lines(text: str) -> list[str]:
     """Split on newlines only: `splitlines` also breaks at form feed and other separators,
     which would turn one line into two and invent a missing final newline."""

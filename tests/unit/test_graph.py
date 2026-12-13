@@ -1,10 +1,11 @@
 import pytest
 from support.fake_completion import ScriptedCompletion
+from support.fake_llm import FakeLLMClient
 from support.projects import BUGGY_CALC, write_files
 
 from patchloop.config import Config, LlmConfig
 from patchloop.graph import Engine
-from patchloop.llm.client import FakeLLMClient, LiteLLMClient, LLMError
+from patchloop.llm.client import LiteLLMClient, LLMError
 from patchloop.profiles.base import ProfileError
 from patchloop.schemas import CheckResult, Failure, Patch, TestPlan
 

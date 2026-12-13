@@ -4,13 +4,14 @@ import hashlib
 from pathlib import Path
 
 import pytest
+from support.fake_llm import FakeLLMClient
 from support.projects import make_buggy_project
 from typer.testing import CliRunner
 
 from patchloop.cli import app, describe_step
 from patchloop.environment import CheckItem
 from patchloop.graph import prompt_version
-from patchloop.llm.client import FakeLLMClient, LLMError
+from patchloop.llm.client import LLMError
 from patchloop.runs import load_record
 from patchloop.schemas import Attempt, CheckResult, GeneratedTest, Patch, RunResult
 
@@ -49,7 +50,9 @@ def setup(tmp_path, monkeypatch):
             raise state["error"]
         return state["result"]
 
-    monkeypatch.setattr("patchloop.cli.run_checks", lambda cfg: [CheckItem("Docker", True, "ok")])
+    monkeypatch.setattr(
+        "patchloop.cli.check_environment", lambda cfg: [CheckItem("Docker", True, "ok")]
+    )
     monkeypatch.setattr("patchloop.cli.build_clients", lambda cfg: (FakeLLMClient([]), object()))
     monkeypatch.setattr("patchloop.cli.run_fix", fake_run_fix)
 
@@ -158,7 +161,7 @@ def test_a_missing_project_is_a_usage_error(setup, tmp_path):
 
 def test_a_failed_environment_check_starts_no_run(setup, monkeypatch):
     items = [CheckItem("Ollama", False, "not reachable", "start it")]
-    monkeypatch.setattr("patchloop.cli.run_checks", lambda cfg: items)
+    monkeypatch.setattr("patchloop.cli.check_environment", lambda cfg: items)
     result = setup()
     assert result.exit_code == 2
     assert "not reachable" in result.output and "start it" in result.output
@@ -190,13 +193,16 @@ def test_a_runs_dir_inside_the_project_is_refused_before_anything_runs(setup, tm
 
 def test_the_tester_line_matches_what_the_tester_did():
     test = GeneratedTest(path="tests/t.py", content="c", output="o")
-    assert "accepted" in describe_step("tester", {"generated_test": test})
-    done = RunResult(status="no_bugs_found", explanation="Basic generated tests pass. More.")
-    assert describe_step("tester", {"result": done, "route": "finish"}) == (
-        "tester: basic generated tests pass"
-    )
-    assert describe_step("tester", {"stop_reason": "timeout", "route": "finish"}) is None
-    assert "without one" in describe_step("tester", {"route": "fix"})
+    accepted = {"tester_outcome": "accepted", "generated_test": test, "route": "fix"}
+    assert describe_step("tester", accepted) == "tester: test accepted (tests/t.py)"
+    passed = {"tester_outcome": "basic_passed", "route": "finish"}
+    assert describe_step("tester", passed) == "tester: basic generated tests pass"
+    none = {"tester_outcome": "no_test", "route": "finish"}
+    assert describe_step("tester", none) == "tester: no usable test could be generated"
+    timeout = {"tester_outcome": "timeout", "stop_reason": "timeout", "route": "finish"}
+    assert describe_step("tester", timeout) is None
+    on = {"tester_outcome": "no_test", "route": "fix"}
+    assert describe_step("tester", on) == "tester: no usable test, going on without one"
 
 
 def tree_hash(root: Path) -> str:

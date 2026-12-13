@@ -8,10 +8,11 @@ from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from patchloop.agents.prompting import clip, code_section
 from patchloop.config import LoopConfig
 from patchloop.context.files import ContextFile, gather_context
 from patchloop.llm.client import LLMClient, LLMInvalidAnswer, Messages
-from patchloop.patching import PatchError, keep_final_newline, read_text
+from patchloop.patching import PatchError, keep_final_newline, read_or_none, read_text
 from patchloop.schemas import Failure, Patch
 
 MAX_FAILURES = 10
@@ -52,16 +53,12 @@ class ProgrammerResult:
     error: str | None = None  # why there is no patch; the attempt is spent, the run goes on
 
 
-def _clip(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[:limit] + " ..."
-
-
 def format_failure(failure: Failure) -> str:
     where = failure.file or "unknown file"
     if failure.line:
         where += f":{failure.line}"
     symbol = f" {failure.symbol}" if failure.symbol else ""
-    text = f"- [{failure.kind}] {where}{symbol}: {_clip(failure.message, MAX_MESSAGE_CHARS)}"
+    text = f"- [{failure.kind}] {where}{symbol}: {clip(failure.message, MAX_MESSAGE_CHARS)}"
     if failure.raw_tail:
         tail = "\n".join(f"    {ln}" for ln in failure.raw_tail.splitlines())
         text += "\n  output tail:\n" + tail
@@ -84,14 +81,6 @@ def _history_section(history: Sequence[HistoryEntry]) -> str:
         left = _format_failures(entry.failures, HISTORY_FAILURES) or "(no errors left)"
         entries.append(f"Attempt {number}: {entry.explanation.strip()}\nErrors after it:\n{left}")
     return "## Earlier attempts (they did not work)\n" + "\n\n".join(entries)
-
-
-def code_section(files: Sequence[ContextFile], read_only: Collection[str] = ()) -> str:
-    def kind(f: ContextFile) -> str:
-        return "read-only" if f.path in read_only else "full" if f.whole else "excerpt"
-
-    blocks = [f"### FILE {f.path} ({kind(f)})\n{f.text}\n### END FILE" for f in files]
-    return "## Code\n" + ("\n\n".join(blocks) or "(no files could be read)")
 
 
 def build_messages(
@@ -158,10 +147,7 @@ def _without_echoes(workdir: Path, patch: Patch) -> Patch:
 
 
 def _same(workdir: Path, path: str, content: str) -> bool:
-    try:
-        return read_text(workdir, path) == content
-    except PatchError:
-        return False
+    return read_or_none(workdir, path) == content
 
 
 def _with_final_newlines(original: Path, patch: Patch) -> Patch:

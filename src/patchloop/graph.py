@@ -1,7 +1,8 @@
 """The repair loop as a LangGraph (SPEC §3, §8, decision 25).
 
 Nodes: prepare, check_original, tester, fix, apply, check, decide, finish. Every decision
-(repeat, stop, roll back, accept a generated test) is plain code; the model only proposes.
+(repeat, stop, roll back, accept a generated test) is plain code; the model only proposes. The
+rules for comparing attempts and stopping are in `scoring.py`.
 
 The state of every attempt is the original code plus ONE merged patch. Before each attempt the
 workspace is reset to the original and the best attempt's patch is applied, so the Programmer
@@ -15,37 +16,42 @@ project's checks. It never reaches the diff.
 
 import hashlib
 import time
-from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, TypedDict
 
+from docker import DockerClient
 from langgraph.graph import END, START, StateGraph
+from langgraph.graph.state import CompiledStateGraph
 
 from patchloop.agents import programmer, tester
 from patchloop.agents.programmer import HistoryEntry, propose_patch
+from patchloop.agents.prompting import clip
 from patchloop.agents.tester import PreviousTry, TesterMode, free_path, propose_test
 from patchloop.checks import run_checks, run_test_file
 from patchloop.config import Config
 from patchloop.context.files import has_tests
 from patchloop.llm.client import LLMClient
-from patchloop.patching import (
-    PatchError,
-    apply_patch,
-    make_diff,
-    patch_hash,
-    restore_files,
-)
+from patchloop.patching import PatchError, apply_patch, make_diff, patch_hash, restore_files
 from patchloop.profiles.base import LanguageProfile, ProfileError, ProjectSetup
 from patchloop.profiles.registry import detect_profile
 from patchloop.sandbox import ensure_image, make_workspace, remove_workspace
-from patchloop.schemas import Attempt, CheckResult, Failure, GeneratedTest, Patch, RunResult
+from patchloop.schemas import Attempt, CheckResult, GeneratedTest, Patch, RunResult, StopReason
+from patchloop.scoring import (
+    LintKey,
+    all_failures,
+    drop_baseline,
+    lint_key,
+    passed,
+    score,
+    stop_reason,
+)
 
-StopReason = Literal["success", "iteration_limit", "stagnation", "timeout", "none"]
-Score = tuple[int, int, int]
 SHOWN_LEFT = 10  # failures listed in the explanation of a partial fix
-PROBLEM_CHARS = 300
+PROBLEM_CHARS = 300  # of one failure message, quoted back to the Tester
+NODES_PER_ATTEMPT = 4  # fix, apply, check, decide
+NODES_AROUND = 12  # prepare, check_original, tester, finish, with room to spare
 REJECTED = {
     "passes": (
         "It passes on the current code, so it does not reproduce the bug. "
@@ -56,43 +62,13 @@ REJECTED = {
         "test itself): {detail}. Fix the test."
     ),
 }
-
-
-LintKey = tuple[str | None, str | None, str]  # file, rule, message: not the line, edits move it
+TesterOutcome = Literal["accepted", "basic_passed", "no_test", "timeout"]
 
 
 def prompt_version() -> str:
     """Fingerprint of every prompt text the agents send, stored with each run (SPEC §12)."""
     parts = [programmer.SYSTEM_PROMPT, tester.SYSTEM_PROMPT, *sorted(tester.GOALS.values())]
     return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()[:12]
-
-
-def lint_key(failure: Failure) -> LintKey:
-    return (failure.file, failure.symbol, failure.message)
-
-
-def drop_baseline(results: list[CheckResult], baseline: list[LintKey]) -> list[CheckResult]:
-    """Lint results without the findings the original code already had (decision 34).
-
-    They are not the bug: a project that never ran ruff would otherwise send the Programmer after
-    style findings and skip the Tester. Each known finding cancels one occurrence, so a second
-    copy of the same finding added by a patch still counts.
-    """
-    known = Counter(baseline)
-    filtered = []
-    for result in results:
-        if result.stage != "lint" or not known:
-            filtered.append(result)
-            continue
-        left = []
-        for failure in result.failures:
-            key = lint_key(failure)
-            if known[key] > 0:
-                known[key] -= 1
-            else:
-                left.append(failure)
-        filtered.append(result.model_copy(update={"failures": left, "passed": not left}))
-    return filtered
 
 
 class RunState(TypedDict, total=False):
@@ -109,6 +85,7 @@ class RunState(TypedDict, total=False):
     touched: list[str]  # every path any attempt wrote
     stop_reason: StopReason
     tester_mode: TesterMode
+    tester_outcome: TesterOutcome  # what the tester node ended with, for the progress line
     repro_test: dict[str, str]  # path -> content of the accepted generated test (at most one)
     generated_test: GeneratedTest  # the same test with its output on the original code
     route: str
@@ -117,33 +94,22 @@ class RunState(TypedDict, total=False):
 
 def _test_output(check: CheckResult) -> str:
     lines = [f"{f.file or '?'}:{f.line or '?'} {f.message}" for f in check.failures]
-    return _clip("\n".join(lines))
+    return clip("\n".join(lines), PROBLEM_CHARS)
 
 
-def all_failures(checks: list[CheckResult]) -> list[Failure]:
-    return [failure for check in checks for failure in check.failures]
+def _still_failing(checks: list[CheckResult]) -> str:
+    lines = [f"- {f.file or '?'}:{f.line or '?'} {f.message}" for f in all_failures(checks)]
+    more = len(lines) - SHOWN_LEFT
+    lines = lines[:SHOWN_LEFT] + ([f"- ... and {more} more"] if more > 0 else [])
+    return "\n\nStill failing:\n" + "\n".join(lines)
 
 
-def passed(checks: list[CheckResult]) -> bool:
-    return bool(checks) and all(check.passed for check in checks)
-
-
-def score(checks: list[CheckResult]) -> Score:
-    """Lower is better. A failed build is worse than any failing tests: later stages never ran."""
-    build_failed = any(c.stage == "build" and not c.passed for c in checks)
-    return (
-        int(build_failed),
-        sum(len(c.failures) for c in checks),
-        sum(c.failing_tests for c in checks),
-    )
-
-
-def _clip(text: str, limit: int = PROBLEM_CHARS) -> str:
-    return text if len(text) <= limit else text[:limit] + " ..."
-
-
-def _signature(checks: list[CheckResult]) -> frozenset[tuple[Any, ...]]:
-    return frozenset((f.kind, f.file, f.line, f.message) for f in all_failures(checks))
+def _pending_patch(state: RunState) -> Patch:
+    """The patch of the attempt in flight; the routing guarantees there is one."""
+    patch = state.get("new_patch")
+    if patch is None:
+        raise RuntimeError("no patch in flight: the graph routed to apply or check without one")
+    return patch
 
 
 def _remove(path: Path) -> str | None:
@@ -160,14 +126,15 @@ class Engine:
     project: Path
     config: Config
     llm: LLMClient
-    docker: Any
-    profile: LanguageProfile | None = None
+    docker: DockerClient | None  # None only in tests, where the check functions are fakes
+    profile: LanguageProfile | None = None  # None: detected from the project
     clock: Callable[[], float] = time.monotonic
     checks_fn: Callable[..., list[CheckResult]] = run_checks
     test_file_fn: Callable[..., CheckResult] = run_test_file
     image_fn: Callable[..., str] = ensure_image
     on_step: Callable[[str, RunState], None] | None = None  # (node, its state update), live
     on_leftover: Callable[[str], None] | None = None  # a temporary copy that could not be removed
+    lang_profile: LanguageProfile = field(init=False)  # `profile` or the detected one
     # set by run()/prepare
     base: Path = field(init=False)
     work: Path = field(init=False)
@@ -175,22 +142,23 @@ class Engine:
     image: str = field(init=False)
     deadline: float = field(init=False)
 
+    def __post_init__(self) -> None:
+        self.lang_profile = self.profile or detect_profile(self.project)
+
     # ---- nodes -------------------------------------------------------------------------------
 
     def prepare(self, state: RunState) -> RunState:
-        self.profile = self.profile or detect_profile(self.project)
-        self.setup = self.profile.setup(self.project, self.config)
+        self.setup = self.lang_profile.setup(self.project, self.config)
         sandbox = self.config.sandbox.model_copy(update={"base_image": self.setup.image})
         self.image = self.image_fn(self.docker, sandbox, self.setup.manifests, self.setup.install)
         return {}
 
     def _run_test_file(self, path: str, content: str) -> CheckResult:
         """Run one test file on the current workspace; the file is removed afterwards."""
-        assert self.profile is not None
         apply_patch(self.work, Patch(files={path: content}, explanation="generated test"))
         try:
             return self.test_file_fn(
-                self.docker, self.config, self.profile, self.setup, self.image, self.work, path
+                self.docker, self.config, self.lang_profile, self.setup, self.image, self.work, path
             )
         finally:
             restore_files(self.base, self.work, [path])  # never follows a link (decision 23)
@@ -199,10 +167,9 @@ class Engine:
         self, repro: dict[str, str] | None = None, baseline: list[LintKey] | None = None
     ) -> list[CheckResult]:
         """The project's checks, then the generated test (only if the build passed)."""
-        assert self.profile is not None
         restore_files(self.base, self.work, list(repro or {}))  # not part of build or lint
         results = self.checks_fn(
-            self.docker, self.config, self.profile, self.setup, self.image, self.work
+            self.docker, self.config, self.lang_profile, self.setup, self.image, self.work
         )
         results = drop_baseline(results, baseline or [])
         if all(r.passed for r in results if r.stage == "build"):
@@ -210,11 +177,10 @@ class Engine:
         return results
 
     def check_original(self, state: RunState) -> RunState:
-        assert self.profile is not None
         raw = self._run_checks()
         baseline = [lint_key(f) for r in raw if r.stage == "lint" for f in r.failures]
         results = drop_baseline(raw, baseline)
-        missing = self.profile.missing_modules(results, self.work)
+        missing = self.lang_profile.missing_modules(results, self.work)
         if missing:  # an environment problem: the Programmer would only delete the import
             raise ProfileError(
                 f"the project imports {', '.join(missing)}, which the image does not have: "
@@ -245,54 +211,72 @@ class Engine:
         project has no tests, and the generated basic tests either pass (nothing found) or fail
         (a candidate bug). Either way the result is less reliable than with the project's tests.
         """
-        assert self.profile is not None
         mode = state["tester_mode"]
-        path = free_path(self.work, self.profile.generated_test_path)
+        path = free_path(self.work, self.lang_profile.generated_test_path)
+        if path is None:  # nowhere safe to put the file
+            return self._without_test(mode, basic_passed=False)
         previous: PreviousTry | None = None
-        basic_passed = False
-        for _ in range(self.config.max_test_attempts if path is not None else 0):
-            assert path is not None
+        for _ in range(self.config.max_test_attempts):
             if self.clock() >= self.deadline:
                 break
-            outcome = propose_test(
-                self.llm,
-                self.work,
-                self.config.loop,
-                mode=mode,
-                path=path,
-                framework=self.profile.test_framework,
-                issue=state["issue"],
-                previous=previous,
-                language=self.config.language,
-            )
-            if outcome.plan is None:  # an unusable answer is a spent attempt; say why next time
-                problem = f"It was not a valid test file: {_clip(outcome.error or '')}"
-                previous = PreviousTry(previous.content if previous else "", problem)
+            outcome = self._tester_try(state, path, previous)
+            if isinstance(outcome, PreviousTry):
+                previous = outcome
                 continue
-            content = outcome.plan.content
-            try:
-                check = self._run_test_file(path, content)
-            except PatchError:
+            if outcome is None:
                 break  # the workspace cannot hold the file (a link or a file in the way)
-            verdict = self.profile.classify_test_run(check, path)
+            check, content = outcome
+            verdict = self.lang_profile.classify_test_run(check, path)
             if verdict == "passes" and mode == "basic":
-                basic_passed = True
-                break  # the basic tests pass: nothing found
+                return self._without_test(mode, basic_passed=True)  # nothing found
             if verdict == "reproduces":
-                reliability = "normal" if mode == "issue" else "reduced"
-                return {
-                    "repro_test": {path: content},
-                    "generated_test": GeneratedTest(
-                        path=path, content=content, output=_test_output(check)
-                    ),
-                    "original": [*state["original"], check],
-                    "reliability": reliability,
-                    "route": "fix",
-                }
-            detail = _clip(check.failures[0].message) if check.failures else ""
+                return self._accepted_test(state, path, content, check)
+            detail = clip(check.failures[0].message, PROBLEM_CHARS) if check.failures else ""
             previous = PreviousTry(content, REJECTED[verdict].format(detail=detail))
+        return self._without_test(mode, basic_passed=False)
+
+    def _tester_try(
+        self, state: RunState, path: str, previous: PreviousTry | None
+    ) -> tuple[CheckResult, str] | PreviousTry | None:
+        """One Tester answer run on the original code: (its check, its text); a `PreviousTry`
+        when the answer was unusable (the next prompt says why); None when it cannot be run."""
+        outcome = propose_test(
+            self.llm,
+            self.work,
+            self.config.loop,
+            mode=state["tester_mode"],
+            path=path,
+            framework=self.lang_profile.test_framework,
+            issue=state["issue"],
+            previous=previous,
+            language=self.config.language,
+        )
+        if outcome.plan is None:  # a spent attempt
+            problem = f"It was not a valid test file: {clip(outcome.error or '', PROBLEM_CHARS)}"
+            return PreviousTry(previous.content if previous else "", problem)
+        content = outcome.plan.content
+        try:
+            check = self._run_test_file(path, content)
+        except PatchError:
+            return None
+        return check, content
+
+    def _accepted_test(
+        self, state: RunState, path: str, content: str, check: CheckResult
+    ) -> RunState:
+        return {
+            "repro_test": {path: content},
+            "generated_test": GeneratedTest(path=path, content=content, output=_test_output(check)),
+            "original": [*state["original"], check],
+            "reliability": "normal" if state["tester_mode"] == "issue" else "reduced",
+            "tester_outcome": "accepted",
+            "route": "fix",
+        }
+
+    def _without_test(self, mode: TesterMode, basic_passed: bool) -> RunState:
+        """No reproducing test: stop at the deadline, end a basic run, or fix from the issue."""
         if self.clock() >= self.deadline:
-            return {"stop_reason": "timeout", "route": "finish"}
+            return {"stop_reason": "timeout", "tester_outcome": "timeout", "route": "finish"}
         if mode == "basic":
             why = (
                 "Basic generated tests pass."
@@ -304,8 +288,9 @@ class Engine:
                 explanation=f"{why} The project has no tests of its own: reduced reliability.",
                 reliability="reduced",
             )
-            return {"result": result, "route": "finish"}
-        return {"route": "fix"}  # no test: go on from the description, as less reliable
+            outcome: TesterOutcome = "basic_passed" if basic_passed else "no_test"
+            return {"result": result, "tester_outcome": outcome, "route": "finish"}
+        return {"tester_outcome": "no_test", "route": "fix"}  # on from the description, reduced
 
     def fix(self, state: RunState) -> RunState:
         attempts, notes = state["attempts"], state["notes"]
@@ -334,7 +319,7 @@ class Engine:
             language=self.config.language,
             protected=list(repro),
             original=self.base,
-            frozen=self.profile.refuses_change if self.profile else None,
+            frozen=self.lang_profile.refuses_change,
         )
         if outcome.patch is None:  # a spent attempt: nothing to apply or check
             attempt = Attempt(index=len(attempts), patch_hash="")
@@ -345,19 +330,16 @@ class Engine:
                 "new_patch": None,
                 "route": "decide",
             }
-        patch = outcome.patch
-        merged = {**best_files, **patch.files}
-        return {"new_patch": patch, "merged_files": merged, "route": "apply"}
+        merged = {**best_files, **outcome.patch.files}
+        return {"new_patch": outcome.patch, "merged_files": merged, "route": "apply"}
 
     def apply(self, state: RunState) -> RunState:
-        patch = state["new_patch"]
-        assert patch is not None
+        patch = _pending_patch(state)
         apply_patch(self.work, patch)
         return {"touched": sorted({*state["touched"], *patch.files})}
 
     def check(self, state: RunState) -> RunState:
-        patch, merged = state["new_patch"], state["merged_files"]
-        assert patch is not None
+        patch, merged = _pending_patch(state), state["merged_files"]
         results = self._run_checks(state["repro_test"], state["lint_baseline"])
         attempts, notes = state["attempts"], state["notes"]
         attempt = Attempt(
@@ -375,26 +357,8 @@ class Engine:
         return update
 
     def decide(self, state: RunState) -> RunState:
-        attempts = state["attempts"]
-        last = attempts[-1]
-        real = [a for a in attempts if a.checks]
-        reason: StopReason | None = None
-        if passed(last.checks):
-            # Reviewer (step 6) approves here; its remarks would send the run back to fix.
-            reason = "success"
-        elif len(attempts) >= self.config.max_attempts:
-            reason = "iteration_limit"
-        elif (
-            last.checks
-            and len(real) >= 2
-            and (
-                last.patch_hash in {a.patch_hash for a in real[:-1]}
-                or _signature(real[-1].checks) == _signature(real[-2].checks)
-            )
-        ):
-            reason = "stagnation"
-        elif self.clock() >= self.deadline:
-            reason = "timeout"
+        past_deadline = self.clock() >= self.deadline
+        reason = stop_reason(state["attempts"], self.config.max_attempts, past_deadline)
         if reason is None:
             return {"route": "fix"}
         return {"stop_reason": reason, "route": "finish"}
@@ -403,7 +367,6 @@ class Engine:
         if "result" in state:  # no_bugs_found
             return {}
         attempts, best = state["attempts"], state["best"]
-        stop_reason = state.get("stop_reason", "none")
         fixed = bool(attempts) and passed(attempts[-1].checks)
         diff, explanation, best_index, still_failing = "", "", None, 0
         if best is not None:
@@ -414,18 +377,14 @@ class Engine:
             explanation = state["notes"][best].explanation
             if not fixed:
                 still_failing = sum(not check.passed for check in attempts[best].checks)
-                left = all_failures(attempts[best].checks)
-                lines = [f"- {f.file or '?'}:{f.line or '?'} {f.message}" for f in left]
-                more = len(lines) - SHOWN_LEFT
-                lines = lines[:SHOWN_LEFT] + ([f"- ... and {more} more"] if more > 0 else [])
-                explanation += "\n\nStill failing:\n" + "\n".join(lines)
+                explanation += _still_failing(attempts[best].checks)
         status = "fixed" if fixed else "partially_fixed" if best is not None else "not_fixed"
         result = RunResult(
             status=status,
             best_attempt=best_index,
             diff=diff,
             explanation=explanation,
-            stop_reason=stop_reason,
+            stop_reason=state.get("stop_reason", "none"),
             reliability=state["reliability"],
             generated_test=state.get("generated_test"),
             still_failing=still_failing,
@@ -434,7 +393,7 @@ class Engine:
 
     # ---- wiring ------------------------------------------------------------------------------
 
-    def build(self) -> Any:
+    def build(self) -> CompiledStateGraph:
         graph = StateGraph(RunState)
         names = ("prepare", "check_original", "tester", "fix", "apply", "check", "decide", "finish")
         for name in names:
@@ -460,12 +419,11 @@ class Engine:
             return
         try:
             self.on_step(node, update)
-        except Exception:  # noqa: BLE001 - the callback is the caller's code, not ours
+        except Exception:  # noqa: BLE001 - the callback is the caller's code (decision 31)
             pass
 
-    def _run_graph(self, issue: str | None) -> RunResult:
-        self.deadline = self.clock() + self.config.loop.total_timeout_s
-        initial: RunState = {
+    def _initial_state(self, issue: str | None) -> RunState:
+        return {
             "issue": issue,
             "reliability": "reduced" if issue else "normal",  # until a test reproduces it
             "attempts": [],
@@ -476,10 +434,15 @@ class Engine:
             "repro_test": {},
             "lint_baseline": [],
         }
-        limit = 12 + 4 * self.config.max_attempts  # four nodes per attempt
-        state: RunState = dict(initial)  # type: ignore[assignment]
-        graph = self.build()
-        for chunk in graph.stream(initial, {"recursion_limit": limit}, stream_mode="updates"):
+
+    def _run_graph(self, issue: str | None) -> RunResult:
+        self.deadline = self.clock() + self.config.loop.total_timeout_s
+        state = self._initial_state(issue)
+        limit = NODES_AROUND + NODES_PER_ATTEMPT * self.config.max_attempts
+        stream = self.build().stream(
+            self._initial_state(issue), {"recursion_limit": limit}, stream_mode="updates"
+        )
+        for chunk in stream:
             for node, update in chunk.items():
                 state.update(update or {})
                 self._report(node, update or {})
@@ -506,14 +469,15 @@ class Engine:
         if left and self.on_leftover is None:
             raise RuntimeError("; ".join(left))
         for message in left:
-            self.on_leftover(message)
+            if self.on_leftover is not None:
+                self.on_leftover(message)
 
 
 def run_fix(
     project: Path,
     config: Config,
     llm: LLMClient,
-    docker: Any,
+    docker: DockerClient | None,
     issue: str | None = None,
     **overrides: Any,
 ) -> RunResult:

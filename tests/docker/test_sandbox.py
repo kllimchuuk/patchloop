@@ -1,9 +1,10 @@
 """Real-container checks. Opt-in: `uv run pytest -m docker`. Needs a running Docker daemon."""
 
 import pytest
+from support.sandbox import workspace
 
 from patchloop.config import Config, SandboxConfig
-from patchloop.sandbox import SandboxError, ensure_image, make_workspace, run_in_sandbox, workspace
+from patchloop.sandbox import SandboxError, ensure_image, make_workspace, run_in_sandbox
 
 pytestmark = pytest.mark.docker
 

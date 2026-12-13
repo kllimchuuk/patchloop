@@ -4,8 +4,7 @@ import os
 import shutil
 import stat
 import tempfile
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from pathlib import Path
 
 PREFIX = "patchloop-"
@@ -87,12 +86,3 @@ def remove_workspace(workspace: Path) -> None:
     _make_removable(workspace)
     shutil.rmtree(workspace)
     _created.discard(workspace)
-
-
-@contextmanager
-def workspace(project: Path, parent: Path | None = None, copy_env: bool = False) -> Iterator[Path]:
-    path = make_workspace(project, parent, copy_env)
-    try:
-        yield path
-    finally:
-        remove_workspace(path)

@@ -4,10 +4,11 @@ import os
 import shutil
 
 from support.fake_completion import ScriptedCompletion
+from support.fake_llm import FakeLLMClient
 from test_graph import SOURCE, Harness, checks
 
 from patchloop.config import Config, LlmConfig
-from patchloop.llm.client import FakeLLMClient, LiteLLMClient
+from patchloop.llm.client import LiteLLMClient
 from patchloop.schemas import CheckResult, Failure, Patch, TestPlan
 
 TEST_PATH = "tests/test_patchloop_generated.py"

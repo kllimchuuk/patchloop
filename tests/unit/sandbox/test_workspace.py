@@ -1,7 +1,8 @@
 import pytest
 from support.projects import write_files
+from support.sandbox import workspace
 
-from patchloop.sandbox import make_workspace, remove_workspace, workspace
+from patchloop.sandbox import make_workspace, remove_workspace
 
 
 def test_copy_skips_ignored_and_leaves_original(tmp_path):

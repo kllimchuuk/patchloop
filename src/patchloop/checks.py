@@ -2,7 +2,8 @@
 
 import shlex
 from pathlib import Path
-from typing import Any
+
+from docker import DockerClient
 
 from patchloop.config import Config
 from patchloop.profiles.base import LanguageProfile, ProfileError, ProjectSetup
@@ -21,7 +22,7 @@ def _argv(stage: str, command: str) -> list[str]:
 
 
 def run_test_file(
-    client: Any,
+    client: DockerClient,
     config: Config,
     profile: LanguageProfile,
     setup: ProjectSetup,
@@ -36,7 +37,7 @@ def run_test_file(
 
 
 def run_checks(
-    client: Any,
+    client: DockerClient,
     config: Config,
     profile: LanguageProfile,
     setup: ProjectSetup,

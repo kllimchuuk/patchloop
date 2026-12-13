@@ -9,15 +9,16 @@ from collections.abc import Mapping
 from pathlib import PurePosixPath
 from typing import Any
 
+from docker import DockerClient
 from docker.errors import DockerException, ImageNotFound
 from requests.exceptions import RequestException
 
 from patchloop.config import SandboxConfig
 from patchloop.sandbox.errors import SandboxError
+from patchloop.sandbox.runner import MB, WORKDIR
 
 DOCKERFILE = ".patchloop/Dockerfile"  # kept apart from project files, so no manifest can replace it
 LABEL = 'LABEL patchloop="env"'  # old images: docker image prune -a --filter label=patchloop
-MB = 1024 * 1024
 
 
 def _check_manifest_names(manifests: Mapping[str, bytes]) -> None:
@@ -32,9 +33,9 @@ def _check_manifest_names(manifests: Mapping[str, bytes]) -> None:
 def render_dockerfile(
     config: SandboxConfig, manifests: Mapping[str, bytes], install_cmd: str
 ) -> str:
-    lines = [f"FROM {config.base_image}", LABEL, "WORKDIR /work"]
+    lines = [f"FROM {config.base_image}", LABEL, f"WORKDIR {WORKDIR}"]
     # JSON form, so paths with spaces stay one argument
-    lines += [f"COPY {json.dumps([name, f'/work/{name}'])}" for name in sorted(manifests)]
+    lines += [f"COPY {json.dumps([name, f'{WORKDIR}/{name}'])}" for name in sorted(manifests)]
     if install_cmd:
         lines.append(f"RUN {install_cmd}")
     return "\n".join(lines) + "\n"
@@ -59,7 +60,7 @@ def _build_context(dockerfile: str, manifests: Mapping[str, bytes]) -> io.BytesI
     return buffer
 
 
-def _build(client: Any, config: SandboxConfig, context: io.BytesIO, tag: str) -> None:
+def _build(client: DockerClient, config: SandboxConfig, context: io.BytesIO, tag: str) -> None:
     """Stream the build and stop it at prepare_timeout_s.
 
     The deadline is checked on every output line; a build that prints nothing is stopped by the
@@ -104,13 +105,15 @@ def _follow_build(stream: Any, config: SandboxConfig, deadline: float) -> None:
             )
 
 
-def _build_and_confirm(client: Any, config: SandboxConfig, context: io.BytesIO, tag: str) -> None:
+def _build_and_confirm(
+    client: DockerClient, config: SandboxConfig, context: io.BytesIO, tag: str
+) -> None:
     _build(client, config, context, tag)
     client.images.get(tag)  # the build stream can end without an error line on failure
 
 
 def ensure_image(
-    client: Any,
+    client: DockerClient,
     config: SandboxConfig,
     manifests: Mapping[str, bytes],
     install_cmd: str,
