@@ -168,3 +168,8 @@ Každý záznam: dátum, rozhodnutie, prečo, čo sa zmenilo. Rozhodnutia robí 
         - recenzent smie navyše spustiť `uv run ruff format --check` a `--diff` (dopĺňa rozhodnutie 28); prepínač musí stáť hneď za `format`, inak by za `--` šlo o názov súboru a ruff by zapisoval.
     - *Neprevzaté, lebo platia pravidlá tohto projektu:* trailer `Co-Authored-By`, zákaz čítať `.env`, zákaz komentárov, nastavenia bez predvolených hodnôt (rozhodnutie 21), pravidlá pre FastAPI (router, service, repository). Pravidlá podľa ciest (`.claude/rules/`) pribudnú s databázou v kroku 7.
     - *Zmenilo sa:* `.claude/`, `CLAUDE.md`, `.github/workflows/ci.yml`, `pyproject.toml` (vylúčenie markdownu z formátu), `tests/guards/`, `tests/hooks/`, `docs/REPORT.md`; v `src/` len tvar blokov `try`.
+
+33. **Commity nesú riadok `Co-Authored-By`.** *Zadané autorom 13. 12. 2026 («zmeň pravidlo, aby bola v commitoch značka»).*
+    - *Prečo:* autor si to rozmyslel; značka ukazuje, ktoré commity vznikli s pomocou agenta. Mení sa tým pravidlo z rozhodnutia 32 («neprevzaté: trailer `Co-Authored-By`»).
+    - *Čo platí:* každý commit, ktorý vytvorí agent, končí riadkom `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>` (názov modelu podľa toho, ktorý model commit robil). Starších osem commitov vetvy `chore/development-workflow` ho nemá; história sa neprepisuje. Popis pull requestu zostáva bez pätičky.
+    - *Zmenilo sa:* `CLAUDE.md` (Git), `.claude/skills/spec-step/SKILL.md` (fáza 9).

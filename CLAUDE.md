@@ -67,7 +67,7 @@ Python 3.12 (`.venv`, dependencies managed with `uv`: `pyproject.toml` + `uv.loc
 ## Git
 - Commit locally; never run `git push`: the user pushes, opens the pull request and merges.
 - A few larger commits: one per finished chunk (2-3 sub-steps, a module together with its tests), only when `ruff` and `pytest` are green (docs-only commits excepted). After a series of commits show `git log --stat`.
-- Messages are Conventional Commits in English (`feat:`, `fix:`, `chore:`, `docs:`, `test:`, `refactor:`), a one-line subject describing behavior, no `Co-Authored-By` or other attribution lines.
+- Messages are Conventional Commits in English (`feat:`, `fix:`, `chore:`, `docs:`, `test:`, `refactor:`), a one-line subject describing behavior, then a blank line and a `Co-Authored-By: <model name> <noreply@anthropic.com>` trailer naming the model that made the commit. Pull request descriptions carry no footer.
 - Stage files by explicit path, never `git add .`; never stage `.env`.
 - No `--amend`, `reset` or `rebase` on existing history unless the user asks. Work on a feature branch, not directly on `main`; do not create a branch unasked.
 
