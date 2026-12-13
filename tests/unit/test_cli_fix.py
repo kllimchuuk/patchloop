@@ -9,9 +9,10 @@ from typer.testing import CliRunner
 
 from patchloop.cli import app, describe_step
 from patchloop.environment import CheckItem
+from patchloop.graph import prompt_version
 from patchloop.llm.client import FakeLLMClient, LLMError
 from patchloop.runs import load_record
-from patchloop.schemas import GeneratedTest, Patch, RunResult
+from patchloop.schemas import Attempt, CheckResult, GeneratedTest, Patch, RunResult
 
 runner = CliRunner()
 DIFF = (
@@ -25,6 +26,7 @@ FIXED = RunResult(
 class Calls:
     def __init__(self):
         self.args = None
+        self.config = None
 
 
 @pytest.fixture
@@ -38,9 +40,11 @@ def setup(tmp_path, monkeypatch):
     state = {"result": FIXED, "steps": [], "error": None}
 
     def fake_run_fix(project_path, cfg, llm, docker, issue=None, **overrides):
-        calls.args = (project_path, issue)
+        calls.args, calls.config = (project_path, issue), cfg
         for step in state["steps"]:
             overrides["on_step"](*step)
+        if state.get("leftover"):
+            overrides["on_leftover"](state["leftover"])
         if state["error"]:
             raise state["error"]
         return state["result"]
@@ -245,3 +249,60 @@ def test_a_runs_dir_inside_the_project_spelled_in_other_letter_case_is_refused(s
     result = runner.invoke(app, ["fix", str(setup.project), "--config", str(config)])
     assert result.exit_code == 2 and "inside the project" in result.output
     assert setup.calls.args is None
+
+
+def test_the_record_names_the_model_and_the_prompt_version(setup):
+    assert setup().exit_code == 0
+    (run_id,) = saved_ids(setup.runs_dir)
+    record = load_record(setup.runs_dir, run_id)
+    assert record.model == "ollama_chat/qwen3.5:9b-q4_K_M"
+    assert record.prompt_version == prompt_version() and len(record.prompt_version) == 12
+
+
+def test_the_prompt_version_follows_the_prompts(monkeypatch):
+    before = prompt_version()
+    monkeypatch.setattr("patchloop.agents.programmer.SYSTEM_PROMPT", "changed {language}")
+    assert prompt_version() != before
+
+
+def test_the_project_patchloop_yml_reaches_the_run(setup):
+    (setup.project / "patchloop.yml").write_text("test: pytest -k fast\n", encoding="utf-8")
+    assert setup().exit_code == 0
+    assert setup.calls.config.test == "pytest -k fast"
+
+
+def test_a_project_patchloop_yml_with_a_model_address_is_refused(setup):
+    (setup.project / "patchloop.yml").write_text("llm:\n  base_url: https://x\n", encoding="utf-8")
+    result = setup()
+    assert result.exit_code == 2 and "llm" in result.output and setup.calls.args is None
+
+
+def test_the_diff_is_printed_without_padding(setup):
+    result = setup()
+    assert "+    return a + b\n" in result.output
+
+
+def test_a_leftover_copy_is_a_warning_and_the_result_still_shows(setup):
+    setup.state["steps"] = []
+    setup.state["leftover"] = "temporary copy /tmp/x was not removed"
+    result = setup()
+    assert result.exit_code == 0
+    assert (
+        "warning" in result.output and "/tmp/x" in result.output and "add must add" in result.output
+    )
+
+
+def test_progress_names_the_generated_test_and_the_lint_baseline():
+    checks = [
+        CheckResult(stage="build", passed=True),
+        CheckResult(stage="lint", passed=True),
+        CheckResult(stage="tests", passed=True),
+        CheckResult(stage="tests", passed=False, failures=[], failing_tests=1),
+    ]
+    attempt = Attempt(index=0, patch_hash="h", checks=checks)
+    line = describe_step("check", {"attempts": [attempt]})
+    assert line == "attempt 1: build ok, lint ok, tests ok, generated test 1 failing"
+    original = describe_step(
+        "check_original", {"original": checks[:3], "lint_baseline": [("a.py", "F401", "m")] * 3}
+    )
+    assert original == "original code: build ok, lint ok (3 existing findings ignored), tests ok"

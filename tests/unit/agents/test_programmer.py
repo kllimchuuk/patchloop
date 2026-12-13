@@ -5,6 +5,7 @@ from support.projects import make_buggy_project, write_files
 from patchloop.agents.programmer import HistoryEntry, propose_patch
 from patchloop.config import LlmConfig, LoopConfig
 from patchloop.llm.client import FakeLLMClient, LiteLLMClient, LLMError, LLMInvalidAnswer
+from patchloop.profiles.python import PythonProfile
 from patchloop.schemas import Failure, Patch
 
 LOOP = LoopConfig()
@@ -162,3 +163,22 @@ def test_a_refused_attempt_is_shown_with_its_reason_and_without_errors_left(proj
     _, user = _prompt(project, history=[refused])
     assert "Attempt 1 was refused and not applied: the patch changes tests/x.py" in user
     assert "Errors after it" not in user
+
+
+TEST_FILE = "tests/test_calc.py"
+
+
+def test_a_patch_that_edits_an_existing_test_is_refused(project):
+    weaker = Patch(files={TEST_FILE: "def test_add():\n    assert True\n"}, explanation="x")
+    frozen = PythonProfile().refuses_change
+    result = propose_patch(FakeLLMClient([weaker]), project, [FAILURE], LOOP, frozen=frozen)
+    assert result.patch is None and TEST_FILE in result.error
+
+
+def test_an_unchanged_copy_of_an_existing_test_is_dropped_not_refused(project):
+    echo = Patch(
+        files={**FIX.files, TEST_FILE: (project / TEST_FILE).read_text()}, explanation="fix"
+    )
+    frozen = PythonProfile().refuses_change
+    result = propose_patch(FakeLLMClient([echo]), project, [FAILURE], LOOP, frozen=frozen)
+    assert result.patch is not None and list(result.patch.files) == ["pkg/calc.py"]

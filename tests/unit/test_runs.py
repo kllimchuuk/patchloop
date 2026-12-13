@@ -14,6 +14,8 @@ NOW = datetime(2026, 11, 14, 15, 30, 42)
 
 def record(run_id="20261114-153042-a3f9", **result):
     return RunRecord(
+        model="ollama_chat/m:1b",
+        prompt_version="0123456789ab",
         run_id=run_id,
         project="/work/proj",
         issue="add() is wrong",

@@ -4,7 +4,7 @@ The model only proposes. What happens next (apply, re-check, stop, roll back) is
 in the graph. All prompt text of this agent is in this file.
 """
 
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -23,9 +23,9 @@ You are the Programmer in an automated bug-fixing system. You receive the errors
 build, the linter and the tests of a project, and the code involved. You reply with a fix.
 
 Rules:
-- Fix the cause in the project's own code. Do not edit tests, change test expectations, \
-silence the linter or skip checks to make them pass, unless the bug description says that the \
-test itself is wrong.
+- Fix the cause in the project's own code. Do not edit existing tests or the configuration \
+of the tests and the linter (conftest.py, pytest.ini, pyproject.toml and the like), and do not \
+skip checks: such a patch is refused.
 - Reply with WHOLE files: for every file you change, its complete new content. Never use \
 placeholders such as "... rest unchanged ...".
 - Change only files shown below as "full" (you may also add new files). Files shown as \
@@ -118,8 +118,15 @@ def build_messages(
     ]
 
 
+Frozen = Callable[[str, bool], str | None]  # (path, exists) -> why it must not change, or None
+
+
 def _check_patch(
-    workdir: Path, patch: Patch, files: Sequence[ContextFile], protected: Collection[str]
+    workdir: Path,
+    patch: Patch,
+    files: Sequence[ContextFile],
+    protected: Collection[str],
+    frozen: Frozen | None,
 ) -> str | None:
     """Why the patch must not be applied, or None. The model never overwrites unseen code."""
     full = {f.path for f in files if f.whole}
@@ -131,21 +138,22 @@ def _check_patch(
             return str(exc)
         if path in protected and current != content:
             return f"the patch changes {path}, a generated test that must not be edited"
+        if frozen is not None and (why := frozen(path, current is not None)):
+            return why
         if current is not None and path not in full:
             return f"the patch rewrites {path}, which was not shown in full"
         changed = changed or (current != content and path not in protected)
     return None if changed else "the patch changes nothing"
 
 
-def _without_echoes(workdir: Path, patch: Patch, protected: Collection[str]) -> Patch:
-    """A model often returns a read-only file unchanged next to its fix: drop that copy."""
+def _without_echoes(workdir: Path, patch: Patch) -> Patch:
+    """A model often returns files unchanged next to its fix (the read-only test, an existing
+    test): drop those copies, so only real changes are checked and applied."""
     kept = {
-        path: content
-        for path, content in patch.files.items()
-        if not (path in protected and _same(workdir, path, content))
+        path: content for path, content in patch.files.items() if not _same(workdir, path, content)
     }
     if len(kept) == len(patch.files) or not kept:
-        return patch  # nothing dropped, or nothing left (the checks then report it)
+        return patch  # nothing dropped, or nothing left (then "changes nothing")
     return Patch(files=kept, explanation=patch.explanation)
 
 
@@ -172,11 +180,13 @@ def propose_patch(
     language: str = "en",
     protected: Collection[str] = (),
     original: Path | None = None,
+    frozen: Frozen | None = None,
 ) -> ProgrammerResult:
     """Ask the model for a fix. An unusable answer is a spent attempt, not a crash.
 
     `original` is the pristine copy: a final newline the model dropped from one of its files is
     put back first, so a patch that differs only by that newline counts as changing nothing.
+    `frozen` says which paths the patch must not write (the profile's tests and check config).
     An unreachable model is not caught here: that is a configuration error and ends the run.
     """
     files = gather_context(
@@ -196,6 +206,6 @@ def propose_patch(
             patch = _with_final_newlines(original, patch)
         except PatchError as exc:
             return ProgrammerResult(None, str(exc))
-    patch = _without_echoes(workdir, patch, protected)
-    problem = _check_patch(workdir, patch, files, protected)
+    patch = _without_echoes(workdir, patch)
+    problem = _check_patch(workdir, patch, files, protected, frozen)
     return ProgrammerResult(None, problem) if problem else ProgrammerResult(patch)

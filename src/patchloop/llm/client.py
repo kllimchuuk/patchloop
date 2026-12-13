@@ -26,6 +26,11 @@ class LLMInvalidAnswer(LLMError):
     """The model answered, but twice without valid output: this attempt is lost, not the run."""
 
 
+class LLMTimeout(LLMInvalidAnswer):
+    """No answer within `llm.timeout_s`. Like an invalid answer, it costs the attempt, not the run:
+    a slow answer for a big file is not a broken setup. A refused connection still is."""
+
+
 class LLMClient(Protocol):
     def complete(self, messages: Messages, schema: type[T]) -> T:
         raise NotImplementedError
@@ -35,7 +40,10 @@ def _default_completion(**kwargs: Any) -> str:
     import litellm  # imported lazily: it is slow to import and not needed in most tests
 
     litellm.suppress_debug_info = True
-    response = litellm.completion(**kwargs)
+    try:
+        response = litellm.completion(**kwargs)
+    except litellm.Timeout as exc:  # an APIConnectionError, but the server is there
+        raise TimeoutError(str(exc)) from exc
     return response.choices[0].message.content or ""
 
 
@@ -98,6 +106,8 @@ class LiteLLMClient:
                     },
                 },
             )
+        except TimeoutError as exc:
+            raise LLMTimeout(f"no answer from {self.config.model} in time: {exc}") from exc
         except Exception as exc:  # LiteLLM raises many provider-specific types
             raise LLMError(
                 f"cannot get an answer from {self.config.model} at {self.config.base_url}: {exc}"

@@ -344,3 +344,38 @@ def test_the_tester_progress_line_tells_the_two_basic_mode_endings_apart(tmp_pat
     assert "no usable test" in unusable and "pass" not in unusable
     (passing,) = lines(FakeLLMClient([GOOD_TEST]), lambda calc, test: repro_result(True))
     assert "pass" in passing
+
+
+BASELINE_LINT = Failure(
+    kind="lint", file=SOURCE, line=1, symbol="F401", message="F401 `os` imported but unused"
+)
+
+
+def with_lint(base: list[CheckResult], *lint: Failure) -> list[CheckResult]:
+    build, _lint, tests = base
+    return [build, CheckResult(stage="lint", passed=not lint, failures=list(lint)), tests]
+
+
+def test_lint_findings_of_the_original_are_a_baseline_so_the_tester_still_runs(tmp_path):
+    moved = BASELINE_LINT.model_copy(update={"line": 3})  # the same finding after an edit above it
+    h = Harness(
+        tmp_path,
+        {"bug": with_lint(checks(0), BASELINE_LINT), "ok": with_lint(checks(0), moved)},
+        issue="add() is wrong",
+        answers=[GOOD_TEST, "ok"],
+        test_file=repro_rules,
+    )
+    result = h.run()
+    assert (result.status, result.reliability) == ("fixed", "normal")
+    assert "F401" not in h.llm.calls[1][1]["content"]  # the Programmer is not sent after it
+
+
+def test_a_lint_finding_the_patch_adds_still_fails(tmp_path):
+    new = Failure(kind="lint", file=SOURCE, line=2, symbol="E711", message="E711 comparison")
+    rules = {
+        "bug": with_lint(checks(1), BASELINE_LINT),
+        "v1": with_lint(checks(0), BASELINE_LINT, new),
+    }
+    result = Harness(tmp_path, rules, Config(max_attempts=1), answers=["v1"]).run()
+    assert result.status == "partially_fixed"
+    assert "E711" in result.explanation and "F401" not in result.explanation

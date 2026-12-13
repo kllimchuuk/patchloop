@@ -13,7 +13,9 @@ workspace for the Programmer to read, removed for build and lint, and run on its
 project's checks. It never reaches the diff.
 """
 
+import hashlib
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,6 +23,7 @@ from typing import Any, Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from patchloop.agents import programmer, tester
 from patchloop.agents.programmer import HistoryEntry, propose_patch
 from patchloop.agents.tester import PreviousTry, TesterMode, free_path, propose_test
 from patchloop.checks import run_checks, run_test_file
@@ -34,7 +37,7 @@ from patchloop.patching import (
     patch_hash,
     restore_files,
 )
-from patchloop.profiles.base import LanguageProfile, ProjectSetup
+from patchloop.profiles.base import LanguageProfile, ProfileError, ProjectSetup
 from patchloop.profiles.registry import detect_profile
 from patchloop.sandbox import ensure_image, make_workspace, remove_workspace
 from patchloop.schemas import Attempt, CheckResult, Failure, GeneratedTest, Patch, RunResult
@@ -55,10 +58,48 @@ REJECTED = {
 }
 
 
+LintKey = tuple[str | None, str | None, str]  # file, rule, message: not the line, edits move it
+
+
+def prompt_version() -> str:
+    """Fingerprint of every prompt text the agents send, stored with each run (SPEC §12)."""
+    parts = [programmer.SYSTEM_PROMPT, tester.SYSTEM_PROMPT, *sorted(tester.GOALS.values())]
+    return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()[:12]
+
+
+def lint_key(failure: Failure) -> LintKey:
+    return (failure.file, failure.symbol, failure.message)
+
+
+def drop_baseline(results: list[CheckResult], baseline: list[LintKey]) -> list[CheckResult]:
+    """Lint results without the findings the original code already had (decision 34).
+
+    They are not the bug: a project that never ran ruff would otherwise send the Programmer after
+    style findings and skip the Tester. Each known finding cancels one occurrence, so a second
+    copy of the same finding added by a patch still counts.
+    """
+    known = Counter(baseline)
+    filtered = []
+    for result in results:
+        if result.stage != "lint" or not known:
+            filtered.append(result)
+            continue
+        left = []
+        for failure in result.failures:
+            key = lint_key(failure)
+            if known[key] > 0:
+                known[key] -= 1
+            else:
+                left.append(failure)
+        filtered.append(result.model_copy(update={"failures": left, "passed": not left}))
+    return filtered
+
+
 class RunState(TypedDict, total=False):
     issue: str | None
     reliability: Literal["normal", "reduced"]
     original: list[CheckResult]
+    lint_baseline: list[LintKey]  # lint findings of the original code, never failures
     attempts: list[Attempt]
     notes: list[HistoryEntry]  # one per attempt, same order
     best: int | None  # position in `attempts`; None = the original code is still the best
@@ -154,20 +195,32 @@ class Engine:
         finally:
             restore_files(self.base, self.work, [path])  # never follows a link (decision 23)
 
-    def _run_checks(self, repro: dict[str, str] | None = None) -> list[CheckResult]:
+    def _run_checks(
+        self, repro: dict[str, str] | None = None, baseline: list[LintKey] | None = None
+    ) -> list[CheckResult]:
         """The project's checks, then the generated test (only if the build passed)."""
         assert self.profile is not None
         restore_files(self.base, self.work, list(repro or {}))  # not part of build or lint
         results = self.checks_fn(
             self.docker, self.config, self.profile, self.setup, self.image, self.work
         )
+        results = drop_baseline(results, baseline or [])
         if all(r.passed for r in results if r.stage == "build"):
             results += [self._run_test_file(path, text) for path, text in (repro or {}).items()]
         return results
 
     def check_original(self, state: RunState) -> RunState:
-        results = self._run_checks()
-        update: RunState = {"original": results}
+        assert self.profile is not None
+        raw = self._run_checks()
+        baseline = [lint_key(f) for r in raw if r.stage == "lint" for f in r.failures]
+        results = drop_baseline(raw, baseline)
+        missing = self.profile.missing_modules(results, self.work)
+        if missing:  # an environment problem: the Programmer would only delete the import
+            raise ProfileError(
+                f"the project imports {', '.join(missing)}, which the image does not have: "
+                "add it to the project's requirements or set `install` in patchloop.yml"
+            )
+        update: RunState = {"original": results, "lint_baseline": baseline}
         issue = state["issue"]
         if passed(results) and not issue and has_tests(self.work):
             update["result"] = RunResult(
@@ -281,6 +334,7 @@ class Engine:
             language=self.config.language,
             protected=list(repro),
             original=self.base,
+            frozen=self.profile.refuses_change if self.profile else None,
         )
         if outcome.patch is None:  # a spent attempt: nothing to apply or check
             attempt = Attempt(index=len(attempts), patch_hash="")
@@ -304,7 +358,7 @@ class Engine:
     def check(self, state: RunState) -> RunState:
         patch, merged = state["new_patch"], state["merged_files"]
         assert patch is not None
-        results = self._run_checks(state["repro_test"])
+        results = self._run_checks(state["repro_test"], state["lint_baseline"])
         attempts, notes = state["attempts"], state["notes"]
         attempt = Attempt(
             index=len(attempts),
@@ -351,7 +405,7 @@ class Engine:
         attempts, best = state["attempts"], state["best"]
         stop_reason = state.get("stop_reason", "none")
         fixed = bool(attempts) and passed(attempts[-1].checks)
-        diff, explanation, best_index = "", "", None
+        diff, explanation, best_index, still_failing = "", "", None, 0
         if best is not None:
             restore_files(self.base, self.work, state["touched"])
             apply_patch(self.work, Patch(files=state["best_files"], explanation="best attempt"))
@@ -359,6 +413,7 @@ class Engine:
             best_index = attempts[best].index
             explanation = state["notes"][best].explanation
             if not fixed:
+                still_failing = sum(not check.passed for check in attempts[best].checks)
                 left = all_failures(attempts[best].checks)
                 lines = [f"- {f.file or '?'}:{f.line or '?'} {f.message}" for f in left]
                 more = len(lines) - SHOWN_LEFT
@@ -373,6 +428,7 @@ class Engine:
             stop_reason=stop_reason,
             reliability=state["reliability"],
             generated_test=state.get("generated_test"),
+            still_failing=still_failing,
         )
         return {"result": result}
 
@@ -418,6 +474,7 @@ class Engine:
             "best_files": {},
             "touched": [],
             "repro_test": {},
+            "lint_baseline": [],
         }
         limit = 12 + 4 * self.config.max_attempts  # four nodes per attempt
         state: RunState = dict(initial)  # type: ignore[assignment]

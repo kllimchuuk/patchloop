@@ -75,7 +75,7 @@ def test_run_result_carries_an_optional_generated_test():
     result = RunResult(status="fixed", generated_test=test)
     assert RunResult.model_validate_json(result.model_dump_json()) == result
     assert RunResult(status="fixed").generated_test is None
-    assert SCHEMA_VERSION == 2
+    assert SCHEMA_VERSION == 3
 
 
 def test_generated_test_rejects_unknown_fields():

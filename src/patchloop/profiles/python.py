@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 from patchloop.config import Config
+from patchloop.context.files import is_test_path
 from patchloop.patching import PatchError, resolve_inside
 from patchloop.profiles.base import ProfileError, ProjectSetup, TestVerdict
 from patchloop.profiles.python_errors import Stage, parse_check
@@ -16,7 +17,9 @@ from patchloop.schemas import CheckResult
 
 Variant = Literal["django", "fastapi", "generic"]
 MAX_MANIFEST_BYTES = 1_000_000
-DEFAULT_TEST = "pytest -x -q -p no:cacheprovider"
+# No -x: every failing test is counted and listed, so progress between attempts shows (SPEC §8).
+DEFAULT_TEST = "pytest -q -p no:cacheprovider"
+FILE_TEST = "pytest -x -q -p no:cacheprovider"  # one generated file: its first failure is enough
 # A failed assertion is what a test of a bug should end with, wherever it is raised.
 ASSERTION_MESSAGES = ("assert", "AssertionError", "Failed:")  # "Failed:" = pytest.fail, raises
 GENERATED_REQUIREMENTS = ".patchloop/pyproject-requirements.txt"
@@ -34,7 +37,20 @@ BASE_ENV = {
 }
 SETTINGS_RE = re.compile(r"""DJANGO_SETTINGS_MODULE["']\s*,\s*["']([\w.]+)["']""")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*")
-INCLUDE_RE = re.compile(r"^\s*(?:-r|--requirement)\s*=?\s*(\S+)")
+INCLUDE_RE = re.compile(r"^\s*(?:-r|--requirement|-c|--constraint)\s*=?\s*(\S+)")
+MISSING_MODULE_RE = re.compile(r"No module named '([\w.]+)'")
+# Files that configure the checks themselves; a patch that writes one could make them pass.
+CHECK_CONFIG = {
+    "conftest.py",
+    "pytest.ini",
+    "tox.ini",
+    "setup.cfg",
+    "pyproject.toml",
+    "ruff.toml",
+    ".ruff.toml",
+    "sitecustomize.py",
+    "usercustomize.py",
+}
 
 
 def _inside(project: Path, relative: str) -> Path | None:
@@ -120,6 +136,21 @@ def _add_pyproject_manifest(project: Path, manifests: dict[str, bytes]) -> list[
     return generated
 
 
+def _pinned(tools: list[str], versions: dict[str, str]) -> list[str]:
+    return [f"{tool}=={versions[tool]}" if tool in versions else tool for tool in tools]
+
+
+def _exists_inside(workdir: Path, relative: str) -> bool:
+    path = _inside(workdir, relative)
+    return path is not None and path.exists()
+
+
+def _is_project_module(workdir: Path, top: str) -> bool:
+    """A package directory or a module file at the top level or under `src/` (PYTHONPATH)."""
+    candidates = (f"{root}{top}{suffix}" for root in ("", "src/") for suffix in ("", ".py"))
+    return any(_exists_inside(workdir, candidate) for candidate in candidates)
+
+
 def _variant(project: Path, names: set[str]) -> tuple[Variant, dict[str, str], list[str]]:
     """Framework variant, its environment and the extra tools to install next to pytest."""
     env = dict(BASE_ENV)
@@ -151,6 +182,7 @@ class PythonProfile:
         generated = _add_pyproject_manifest(project, manifests)
         variant, env, tools = _variant(project, _dependency_names(manifests, generated))
         files = [f"-r {name}" for name in sorted(manifests)]
+        tools = _pinned(tools, config.tool_versions)
         install = "pip install --no-cache-dir " + " ".join([*files, *tools])
         return ProjectSetup(
             profile=self.name,
@@ -170,10 +202,27 @@ class PythonProfile:
     def test_file_command(self, setup: ProjectSetup, path: str) -> str:
         """Always plain pytest on one file: appending a path to a custom `test` command (a
         `make` target, `pytest tests/unit`) would not narrow it to that file."""
-        return f"{DEFAULT_TEST} {shlex.quote(path)}"
+        return f"{FILE_TEST} {shlex.quote(path)}"
 
     def parse_test_file(self, result: ExecResult, tail_lines: int) -> CheckResult:
         return parse_check("tests", result, tail_lines, empty_ok=False)
+
+    def missing_modules(self, results: list[CheckResult], workdir: Path) -> list[str]:
+        names = {
+            match.group(1).split(".")[0]
+            for result in results
+            for failure in result.failures
+            for match in MISSING_MODULE_RE.finditer(f"{failure.message}\n{failure.raw_tail}")
+        }
+        return sorted(name for name in names if not _is_project_module(workdir, name))
+
+    def refuses_change(self, path: str, exists: bool) -> str | None:
+        name = path.rsplit("/", 1)[-1]
+        if name in CHECK_CONFIG:
+            return f"the patch writes {path}, which configures the checks"
+        if exists and is_test_path(path):
+            return f"the patch changes the existing test file {path}"
+        return None
 
     def classify_test_run(self, result: CheckResult, path: str) -> TestVerdict:
         """`reproduces`: every failure is an assertion, or an exception raised inside the

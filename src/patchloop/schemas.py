@@ -8,7 +8,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+StopReason = Literal["success", "iteration_limit", "stagnation", "timeout", "none"]
 
 
 class _Contract(BaseModel):
@@ -113,6 +114,7 @@ class RunResult(_Contract):
     best_attempt: int | None = Field(None, ge=0)
     diff: str = ""
     explanation: str = ""
-    stop_reason: Literal["success", "iteration_limit", "stagnation", "timeout", "none"] = "none"
+    stop_reason: StopReason = "none"
     reliability: Literal["normal", "reduced"] = "normal"  # reduced = no generated tests
     generated_test: GeneratedTest | None = None  # shown by the CLI, not applied
+    still_failing: int = Field(0, ge=0)  # failed checks of the best attempt (partial fix)

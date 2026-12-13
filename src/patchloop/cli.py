@@ -8,13 +8,12 @@ import docker
 import typer
 from rich.console import Console
 from rich.panel import Panel
-from rich.syntax import Syntax
 from rich.text import Text
 
 from patchloop import __version__
-from patchloop.config import Config, ConfigError, load_config
+from patchloop.config import Config, ConfigError, load_config, with_project
 from patchloop.environment import run_checks
-from patchloop.graph import run_fix
+from patchloop.graph import prompt_version, run_fix
 from patchloop.llm.client import LiteLLMClient, LLMClient
 from patchloop.runs import (
     ApplyError,
@@ -103,15 +102,22 @@ def _is_inside(path: Path, project: Path) -> bool:
     )
 
 
-def _summary(checks: list[CheckResult]) -> str:
+def _summary(checks: list[CheckResult], baseline: int = 0) -> str:
+    """One phrase per check. A second `tests` result is the generated test: the engine runs it
+    after the project's checks."""
     parts = []
+    seen_tests = False
     for check in checks:
+        name = "generated test" if check.stage == "tests" and seen_tests else check.stage
+        seen_tests = seen_tests or check.stage == "tests"
         if check.passed:
-            parts.append(f"{check.stage} ok")
+            parts.append(f"{name} ok")
         elif check.stage == "tests":
-            parts.append(f"tests {check.failing_tests or len(check.failures)} failing")
+            parts.append(f"{name} {check.failing_tests or len(check.failures)} failing")
         else:
-            parts.append(f"{check.stage} failed")
+            parts.append(f"{name} failed")
+        if check.stage == "lint" and baseline:
+            parts[-1] += f" ({baseline} existing findings ignored)"
     return ", ".join(parts)
 
 
@@ -120,7 +126,8 @@ def describe_step(node: str, update: dict[str, Any]) -> str | None:
     if node == "prepare":
         return "image ready"
     if node == "check_original":
-        return f"original code: {_summary(update['original'])}"
+        baseline = len(update.get("lint_baseline", []))
+        return f"original code: {_summary(update['original'], baseline)}"
     if node == "tester":
         test = update.get("generated_test")
         if test is not None:
@@ -161,11 +168,23 @@ LABELS = {
 }
 
 
+DIFF_STYLES = {"+": "green", "-": "red", "@": "cyan"}
+
+
+def _diff_text(diff: str) -> Text:
+    """The diff as plain coloured lines: no padding, so a copy from the terminal still applies."""
+    text = Text()
+    for line in diff.splitlines(keepends=True):
+        header = line.startswith(("+++", "---", "diff --git"))
+        text.append(line, style="bold" if header else DIFF_STYLES.get(line[:1], ""))
+    return text
+
+
 def _show(result: RunResult, run_id: str | None) -> None:
     console.print(f"\nStatus: {LABELS[result.status]}")
     console.print(Text(f"Stop reason: {result.stop_reason}, reliability: {result.reliability}"))
     if result.diff:
-        console.print(Syntax(result.diff, "diff", word_wrap=True))
+        console.print(_diff_text(result.diff), soft_wrap=True)
     if result.explanation:
         console.print(Panel(Text(result.explanation), title="Explanation"))
     test = result.generated_test
@@ -204,7 +223,7 @@ def fix(
     """Find and fix a bug in PROJECT. The project itself is never modified."""
     text = _read_issue(issue, issue_file)
     try:
-        cfg = load_config(config)
+        cfg = with_project(load_config(config), project)
     except ConfigError as exc:
         raise _fail(f"config: {exc}") from exc
     runs_dir = cfg.runs_dir.expanduser().resolve()
@@ -222,7 +241,12 @@ def fix(
     except (RuntimeError, OSError, docker.errors.DockerException) as exc:
         raise _fail(str(exc)) from exc
     record = RunRecord(
-        run_id=new_run_id(datetime.now()), project=str(project), issue=text, result=result
+        run_id=new_run_id(datetime.now()),
+        project=str(project),
+        model=cfg.llm.model,
+        prompt_version=prompt_version(),
+        issue=text,
+        result=result,
     )
     try:
         save_record(cfg.runs_dir, record)
@@ -253,7 +277,9 @@ def apply_run(
     except (RunRecordError, ApplyError) as exc:
         raise _fail(str(exc)) from exc
     if record.result.status == "partially_fixed":
-        console.print("[yellow]Warning[/yellow]: partial fix, some checks still fail.")
+        count = record.result.still_failing
+        checks = "1 check still fails" if count == 1 else f"{count} checks still fail"
+        console.print(Text("Warning", style="yellow") + Text(f": partial fix, {checks}."))
     console.print(Text(f"Branch patchloop/{run_id} has the fix, uncommitted:"), soft_wrap=True)
     for name in files:
         console.print(Text(f"  {name}"), soft_wrap=True)

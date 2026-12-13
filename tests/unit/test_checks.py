@@ -93,7 +93,7 @@ def test_only_profile_env_reaches_the_container(tmp_path, monkeypatch):
         assert kwargs["environment"]["PYTHONPATH"] == "/work:/work/src"
         assert "OPENAI_API_KEY" not in kwargs["environment"]
         assert kwargs["network_mode"] == "none"
-    assert docker.containers.created[2][0][1] == ["pytest", "-x", "-q", "-p", "no:cacheprovider"]
+    assert docker.containers.created[2][0][1] == ["pytest", "-q", "-p", "no:cacheprovider"]
 
 
 def test_run_test_file_runs_the_test_command_for_that_file_only(tmp_path, monkeypatch):

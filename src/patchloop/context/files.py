@@ -101,7 +101,7 @@ def _is_test_module(name: str) -> bool:
     return name.startswith("test_") or name.endswith(suffixes) or name == "tests.py"
 
 
-def _is_test(path: str) -> bool:
+def is_test_path(path: str) -> bool:
     name = path.rsplit("/", 1)[-1]
     in_tests = path.startswith(("tests/", "test/")) or "/tests/" in path
     return in_tests or _is_test_module(name) or name == "conftest.py"
@@ -149,7 +149,7 @@ def _fit_to_budget(
 ) -> list[ContextFile]:
     result: list[ContextFile] = []
     remaining = total_chars
-    for path in sorted(texts, key=_is_test):  # stable: source files first, in failure order
+    for path in sorted(texts, key=is_test_path):  # stable: source files first, in failure order
         text = texts[path]
         if len(text) <= max_file_chars and len(text) <= remaining:
             result.append(ContextFile(path, text, whole=True))

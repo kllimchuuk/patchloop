@@ -39,6 +39,8 @@ class RunRecord(BaseModel):
     schema_version: int = SCHEMA_VERSION
     run_id: str
     project: str  # resolved path of the original project
+    model: str  # LiteLLM name of the model that answered (SPEC §12: reproducibility)
+    prompt_version: str  # fingerprint of the agents' prompt texts, see `graph.prompt_version`
     issue: str | None = None
     result: RunResult
 
