@@ -141,10 +141,10 @@ def _check_patch(
     return None if changed else "the patch changes nothing"
 
 
-def _without_echoes(workdir: Path, patch: Patch) -> Patch:
+def _without_echoes(workdir: Path, patch: Patch) -> Patch | None:
     """A model often returns files unchanged next to its fix (the read-only test, an existing
     test), and a small model sometimes repeats its explanation as a new file: drop those, so
-    only real changes are checked and applied."""
+    only real changes are checked and applied. None: nothing real is left."""
     said = patch.explanation.strip()
     kept = {
         path: content
@@ -152,8 +152,10 @@ def _without_echoes(workdir: Path, patch: Patch) -> Patch:
         if not _same(workdir, path, content)
         and not (said and content.strip() == said and read_or_none(workdir, path) is None)
     }
-    if len(kept) == len(patch.files) or not kept:
-        return patch  # nothing dropped, or nothing left (then "changes nothing")
+    if not kept:
+        return None
+    if len(kept) == len(patch.files):
+        return patch
     return Patch(files=kept, explanation=patch.explanation)
 
 
@@ -207,6 +209,8 @@ def propose_patch(
             patch = _with_final_newlines(original, patch)
         except PatchError as exc:
             return ProgrammerResult(None, str(exc))
-    patch = _without_echoes(workdir, patch)
-    problem = _check_patch(workdir, patch, files, protected, frozen, original)
-    return ProgrammerResult(None, problem) if problem else ProgrammerResult(patch)
+    real = _without_echoes(workdir, patch)
+    if real is None:
+        return ProgrammerResult(None, "the patch changes nothing")
+    problem = _check_patch(workdir, real, files, protected, frozen, original)
+    return ProgrammerResult(None, problem) if problem else ProgrammerResult(real)

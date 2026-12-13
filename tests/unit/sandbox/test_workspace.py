@@ -117,3 +117,21 @@ def test_removal_never_changes_the_mode_of_a_linked_directory_outside(tmp_path):
     remove_workspace(work)
     assert oct(outside.stat().st_mode & 0o777) == oct(0o555)
     outside.chmod(0o755)
+
+
+def test_a_failed_cleanup_after_a_failed_copy_keeps_the_copy_error(tmp_path, monkeypatch):
+    import patchloop.sandbox.workspace as workspace_module
+
+    project = write_files(tmp_path / "proj", {"a.py": "x = 1\n"})
+
+    def broken_copy(project, root, copy_env):
+        raise OSError("disk full")
+
+    def stuck(path):
+        raise PermissionError("cannot remove")
+
+    monkeypatch.setattr(workspace_module, "_copy", broken_copy)
+    monkeypatch.setattr(workspace_module, "remove_workspace", stuck)
+    with pytest.raises(OSError, match="disk full") as raised:
+        make_workspace(project, parent=tmp_path)
+    assert any("was not removed" in note for note in raised.value.__notes__)

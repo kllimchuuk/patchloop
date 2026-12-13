@@ -393,6 +393,8 @@ def test_an_unparsed_lint_failure_is_never_baseline(tmp_path):
 
 
 def test_the_baseline_comes_from_the_original_even_when_its_build_fails(tmp_path):
+    """Documents the graph side only: the fake checks always report lint. The guard against an
+    empty baseline is `test_checks.py::test_failed_build_skips_the_tests_but_not_the_lint`."""
     broken = [
         CheckResult(
             stage="build", passed=False, failures=[Failure(kind="build", message="SyntaxError")]

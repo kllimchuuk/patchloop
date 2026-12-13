@@ -206,3 +206,10 @@ def test_a_test_file_added_by_an_earlier_attempt_may_be_refined(project, tmp_pat
         FakeLLMClient([refined]), project, [FAILURE, shown], LOOP, frozen=frozen, original=original
     )
     assert result.patch is not None
+
+
+def test_an_answer_that_is_only_the_explanation_as_a_file_changes_nothing(project):
+    why = "add subtracted instead of adding."
+    answer = Patch(files={"explanation": why}, explanation=why)
+    result = propose_patch(FakeLLMClient([answer]), project, [FAILURE], LOOP)
+    assert (result.patch, result.error) == (None, "the patch changes nothing")
