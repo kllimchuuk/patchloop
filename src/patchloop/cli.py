@@ -8,13 +8,12 @@ import docker
 import typer
 from rich.console import Console
 from rich.panel import Panel
-from rich.syntax import Syntax
 from rich.text import Text
 
 from patchloop import __version__
-from patchloop.config import Config, ConfigError, load_config
-from patchloop.environment import run_checks
-from patchloop.graph import run_fix
+from patchloop.config import Config, ConfigError, load_config, with_project
+from patchloop.environment import check_environment
+from patchloop.graph import prompt_version, run_fix
 from patchloop.llm.client import LiteLLMClient, LLMClient
 from patchloop.runs import (
     ApplyError,
@@ -58,7 +57,7 @@ def check(
         console.print(Text("FAIL config: ", style="red") + Text(str(exc)))
         raise typer.Exit(1) from exc
     failed = False
-    for item in run_checks(cfg):
+    for item in check_environment(cfg):
         mark = Text("OK   ", style="green") if item.ok else Text("FAIL ", style="red")
         console.print(mark + Text(f"{item.name}: {item.detail}"))
         if not item.ok:
@@ -95,16 +94,46 @@ def _read_issue(issue: str | None, issue_file: Path | None) -> str | None:
     return text.strip() if text is not None else None
 
 
-def _summary(checks: list[CheckResult]) -> str:
+def _is_inside(path: Path, project: Path) -> bool:
+    """`path` is the project or lies in it; compared as directories on disk, since a
+    case-insensitive filesystem (macOS) accepts another spelling of the same folder."""
+    return any(
+        candidate.exists() and candidate.samefile(project) for candidate in (path, *path.parents)
+    )
+
+
+def _summary(checks: list[CheckResult], baseline: int = 0) -> str:
+    """One phrase per check. A second `tests` result is the generated test: the engine runs it
+    after the project's checks."""
     parts = []
+    seen_tests = False
     for check in checks:
+        name = "generated test" if check.stage == "tests" and seen_tests else check.stage
+        seen_tests = seen_tests or check.stage == "tests"
         if check.passed:
-            parts.append(f"{check.stage} ok")
+            parts.append(f"{name} ok")
         elif check.stage == "tests":
-            parts.append(f"tests {check.failing_tests or len(check.failures)} failing")
+            parts.append(f"{name} {check.failing_tests or len(check.failures)} failing")
         else:
-            parts.append(f"{check.stage} failed")
+            parts.append(f"{name} failed")
+        if check.stage == "lint" and baseline:
+            parts[-1] += f" ({baseline} existing findings ignored)"
     return ", ".join(parts)
+
+
+TESTER_LINES = {
+    "basic_passed": "tester: basic generated tests pass",
+    "no_test": "tester: no usable test could be generated",
+}
+
+
+def _tester_line(update: dict[str, Any]) -> str | None:
+    outcome = update.get("tester_outcome")
+    if outcome == "accepted":
+        return f"tester: test accepted ({update['generated_test'].path})"
+    if outcome == "no_test" and update.get("route") == "fix":
+        return "tester: no usable test, going on without one"
+    return TESTER_LINES.get(outcome)  # timeout: `finish` says why the run stops
 
 
 def describe_step(node: str, update: dict[str, Any]) -> str | None:
@@ -112,18 +141,10 @@ def describe_step(node: str, update: dict[str, Any]) -> str | None:
     if node == "prepare":
         return "image ready"
     if node == "check_original":
-        return f"original code: {_summary(update['original'])}"
+        baseline = len(update.get("lint_baseline", []))
+        return f"original code: {_summary(update['original'], baseline)}"
     if node == "tester":
-        test = update.get("generated_test")
-        if test is not None:
-            return f"tester: test accepted ({test.path})"
-        result = update.get("result")
-        if result is not None:  # basic mode ended the run; its explanation says which way
-            sentence = result.explanation.split(". ")[0].rstrip(".")
-            return f"tester: {sentence[:1].lower()}{sentence[1:]}" if sentence else "tester: done"
-        if update.get("route") == "fix":
-            return "tester: no usable test, going on without one"
-        return None  # the deadline passed; `decide` or `finish` says why the run stops
+        return _tester_line(update)
     if node == "fix":
         patch = update.get("new_patch")
         if patch is None:
@@ -153,11 +174,23 @@ LABELS = {
 }
 
 
+DIFF_STYLES = {"+": "green", "-": "red", "@": "cyan"}
+
+
+def _diff_text(diff: str) -> Text:
+    """The diff as plain coloured lines: no padding, so a copy from the terminal still applies."""
+    text = Text()
+    for line in diff.splitlines(keepends=True):
+        header = line.startswith(("+++", "---", "diff --git"))
+        text.append(line, style="bold" if header else DIFF_STYLES.get(line[:1], ""))
+    return text
+
+
 def _show(result: RunResult, run_id: str | None) -> None:
     console.print(f"\nStatus: {LABELS[result.status]}")
     console.print(Text(f"Stop reason: {result.stop_reason}, reliability: {result.reliability}"))
     if result.diff:
-        console.print(Syntax(result.diff, "diff", word_wrap=True))
+        console.print(_diff_text(result.diff), soft_wrap=True)
     if result.explanation:
         console.print(Panel(Text(result.explanation), title="Explanation"))
     test = result.generated_test
@@ -174,7 +207,51 @@ def _show(result: RunResult, run_id: str | None) -> None:
 def _run_with_clients(project: Path, config: Config, issue: str | None) -> RunResult:
     llm, docker_client = build_clients(config)
     console.print(Text(f"Fixing {project}"), soft_wrap=True)
-    return run_fix(project, config, llm, docker_client, issue, on_step=_progress)
+    return run_fix(project, config, llm, docker_client, issue, on_step=_progress, on_leftover=_warn)
+
+
+def _warn(message: str) -> None:
+    console.print(Text("warning ", style="yellow") + Text(message))
+
+
+def _fix_config(config: Path | None, project: Path) -> Config:
+    """The user's config with the project's own keys; a record must never land in the project."""
+    try:
+        cfg = with_project(load_config(config), project)
+    except ConfigError as exc:
+        raise _fail(f"config: {exc}") from exc
+    runs_dir = cfg.runs_dir.expanduser().resolve()
+    if _is_inside(runs_dir, project):
+        raise _fail(f"runs_dir {runs_dir} is inside the project: the project must stay untouched")
+    return cfg
+
+
+def _require_environment(cfg: Config) -> None:
+    problems = [item for item in check_environment(cfg) if not item.ok]
+    for item in problems:
+        console.print(Text(f"FAIL {item.name}: {item.detail}"), style="red")
+        if item.hint:
+            console.print(Text(f"     hint: {item.hint}"))
+    if problems:
+        raise typer.Exit(EXIT_ERROR)
+
+
+def _save(cfg: Config, project: Path, issue: str | None, result: RunResult) -> str:
+    """Save the run record and return its id; on failure show the result first, then fail."""
+    record = RunRecord(
+        run_id=new_run_id(datetime.now()),
+        project=str(project),
+        model=cfg.llm.model,
+        prompt_version=prompt_version(),
+        issue=issue,
+        result=result,
+    )
+    try:
+        save_record(cfg.runs_dir, record)
+    except RunRecordError as exc:
+        _show(result, None)
+        raise _fail(f"the run record was not saved: {exc}") from exc
+    return record.run_id
 
 
 @app.command()
@@ -191,33 +268,14 @@ def fix(
 ) -> None:
     """Find and fix a bug in PROJECT. The project itself is never modified."""
     text = _read_issue(issue, issue_file)
-    try:
-        cfg = load_config(config)
-    except ConfigError as exc:
-        raise _fail(f"config: {exc}") from exc
-    runs_dir = cfg.runs_dir.expanduser().resolve()
-    if runs_dir == project or project in runs_dir.parents:
-        raise _fail(f"runs_dir {runs_dir} is inside the project: the project must stay untouched")
-    problems = [item for item in run_checks(cfg) if not item.ok]
-    for item in problems:
-        console.print(Text(f"FAIL {item.name}: {item.detail}"), style="red")
-        if item.hint:
-            console.print(Text(f"     hint: {item.hint}"))
-    if problems:
-        raise typer.Exit(EXIT_ERROR)
+    cfg = _fix_config(config, project)
+    _require_environment(cfg)
     try:
         result = _run_with_clients(project, cfg, text)
     except (RuntimeError, OSError, docker.errors.DockerException) as exc:
         raise _fail(str(exc)) from exc
-    record = RunRecord(
-        run_id=new_run_id(datetime.now()), project=str(project), issue=text, result=result
-    )
-    try:
-        save_record(cfg.runs_dir, record)
-    except RunRecordError as exc:
-        _show(result, None)
-        raise _fail(f"the run record was not saved: {exc}") from exc
-    _show(result, record.run_id)
+    run_id = _save(cfg, project, text, result)
+    _show(result, run_id)
     raise typer.Exit(0 if result.status in ("fixed", "no_bugs_found") else 1)
 
 
@@ -241,7 +299,9 @@ def apply_run(
     except (RunRecordError, ApplyError) as exc:
         raise _fail(str(exc)) from exc
     if record.result.status == "partially_fixed":
-        console.print("[yellow]Warning[/yellow]: partial fix, some checks still fail.")
+        count = record.result.still_failing
+        checks = "1 check still fails" if count == 1 else f"{count} checks still fail"
+        console.print(Text("Warning", style="yellow") + Text(f": partial fix, {checks}."))
     console.print(Text(f"Branch patchloop/{run_id} has the fix, uncommitted:"), soft_wrap=True)
     for name in files:
         console.print(Text(f"  {name}"), soft_wrap=True)

@@ -1,9 +1,10 @@
 import pytest
 from support.fake_completion import ScriptedCompletion
+from support.fake_llm import FakeLLMClient
 
 from patchloop.config import LlmConfig
 from patchloop.llm.cache import AnswerCache
-from patchloop.llm.client import FakeLLMClient, LiteLLMClient, LLMError
+from patchloop.llm.client import LiteLLMClient, LLMError, LLMInvalidAnswer
 from patchloop.schemas import Patch
 
 MESSAGES = [{"role": "user", "content": "fix it"}]
@@ -77,3 +78,30 @@ def test_fake_client_returns_prepared_answers_in_order():
     assert fake.complete(MESSAGES, Patch).explanation == "two"
     with pytest.raises(LLMError):
         fake.complete(MESSAGES, Patch)
+
+
+def test_a_timeout_loses_the_attempt_not_the_run():
+    client, calls = _client([TimeoutError("no answer in 120 s")])
+    with pytest.raises(LLMInvalidAnswer, match="no answer"):
+        client.complete(MESSAGES, Patch)
+    assert len(calls) == 1  # no retry: a second wait would only double the time
+
+
+def test_litellm_timeouts_become_timeout_errors(monkeypatch):
+    import litellm
+
+    from patchloop.llm.client import _default_completion
+
+    def slow(**kwargs):
+        raise litellm.Timeout("timed out", model="m", llm_provider="ollama")
+
+    monkeypatch.setattr(litellm, "completion", slow)
+    with pytest.raises(TimeoutError):
+        _default_completion(model="m", messages=[])
+
+
+def test_a_refused_connection_still_ends_the_run():
+    client, _ = _client([ConnectionError("refused")])
+    with pytest.raises(LLMError) as raised:
+        client.complete(MESSAGES, Patch)
+    assert not isinstance(raised.value, LLMInvalidAnswer)

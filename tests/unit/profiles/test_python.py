@@ -31,7 +31,9 @@ def test_generic_project_defaults(tmp_path):
     assert setup.variant == "generic"
     assert setup.image == Config().sandbox.base_image
     assert setup.manifests == {"requirements.txt": b"requests\n"}
-    assert setup.install == "pip install --no-cache-dir -r requirements.txt pytest ruff"
+    assert setup.install == (
+        "pip install --no-cache-dir -r requirements.txt pytest==9.2.0 ruff==0.17.7"
+    )
     assert setup.build == "python -m compileall -q ."
     assert setup.lint.startswith("ruff check")
     assert setup.test.startswith("pytest")
@@ -189,3 +191,72 @@ def test_one_file_always_runs_with_plain_pytest_even_if_the_project_test_command
 
 def test_pytest_gets_a_wide_terminal_so_it_does_not_cut_failure_lines(tmp_path):
     assert _setup(tmp_path, {"requirements.txt": ""}).env["COLUMNS"] == "1000"
+
+
+def test_a_manifest_is_not_read_through_a_symlinked_directory(tmp_path):
+    outside = write_files(tmp_path / "outside", {"creds.txt": "SECRET=1\n"})
+    project = write_files(tmp_path / "proj", {"requirements.txt": "-r conf/creds.txt\n"})
+    (project / "conf").symlink_to(outside, target_is_directory=True)
+    setup = PythonProfile().setup(project, Config())
+    assert "conf/creds.txt" not in setup.manifests
+
+
+def test_tool_versions_come_from_the_config(tmp_path):
+    setup = _setup(tmp_path, {"requirements.txt": ""}, tool_versions={"pytest": "8.0.0"})
+    assert "pytest==8.0.0" in setup.install and setup.install.endswith(
+        " ruff"
+    )  # unlisted: unpinned
+
+
+def test_the_project_tests_run_without_stopping_at_the_first_failure(tmp_path):
+    assert _setup(tmp_path, {"requirements.txt": ""}).test == "pytest -q -p no:cacheprovider"
+
+
+def test_constraint_files_go_into_the_image_build(tmp_path):
+    setup = _setup(
+        tmp_path,
+        {"requirements.txt": "-c constraints.txt\nrequests\n", "constraints.txt": "requests==2\n"},
+    )
+    assert "constraints.txt" in setup.manifests
+
+
+def test_missing_modules_are_third_party_only(tmp_path):
+    project = write_files(
+        tmp_path / "p", {"pkg/__init__.py": "", "src/lib/__init__.py": "", "one.py": ""}
+    )
+
+    def failing(*modules):
+        failures = [
+            Failure(kind="test", file="t.py", message=f"ModuleNotFoundError: No module named '{m}'")
+            for m in modules
+        ]
+        return [CheckResult(stage="tests", passed=False, failures=failures)]
+
+    names = PythonProfile().missing_modules(
+        failing("requests", "pkg.helpers", "lib.x", "one", "yaml.loader"), project
+    )
+    assert names == ["requests", "yaml"]
+
+
+@pytest.mark.parametrize(
+    ("path", "exists", "refused"),
+    [
+        ("tests/test_calc.py", True, True),
+        ("pkg/test_calc.py", True, True),
+        ("tests/helpers.py", True, True),
+        ("conftest.py", False, True),
+        ("pkg/conftest.py", True, True),
+        ("pyproject.toml", True, True),
+        ("ruff.toml", False, True),
+        ("pytest.ini", False, True),
+        ("pytest.toml", False, True),
+        (".pytest.toml", False, True),
+        (".pytest.ini", False, True),
+        ("sitecustomize.py", False, True),
+        ("tests/test_new.py", False, False),
+        ("pkg/calc.py", True, False),
+        ("pkg/new_module.py", False, False),
+    ],
+)
+def test_tests_and_check_configuration_are_not_the_programmers_to_change(path, exists, refused):
+    assert (PythonProfile().refuses_change(path, exists) is not None) is refused

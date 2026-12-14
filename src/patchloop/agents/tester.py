@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from patchloop.agents.programmer import code_section
+from patchloop.agents.prompting import code_section
 from patchloop.config import LoopConfig
 from patchloop.context.files import gather_context
 from patchloop.llm.client import LLMClient, LLMInvalidAnswer, Messages

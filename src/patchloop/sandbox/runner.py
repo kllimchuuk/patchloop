@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from docker import DockerClient
 from docker.errors import APIError, DockerException, ImageNotFound, NotFound
 from docker.types import Ulimit
 from requests.exceptions import ConnectionError, ReadTimeout, RequestException
@@ -20,7 +21,7 @@ NANO = 1_000_000_000
 EXIT_TIMEOUT = 124  # the usual exit code of `timeout`
 LABELS = {"patchloop": "sandbox"}  # lets leftovers be found: docker ps -a --filter label=patchloop
 MB = 1024 * 1024
-BASE_ENV = {"HOME": "/tmp", "USER": "patchloop", "LOGNAME": "patchloop"}
+CONTAINER_ENV = {"HOME": "/tmp", "USER": "patchloop", "LOGNAME": "patchloop"}
 
 
 @dataclass(frozen=True)
@@ -123,7 +124,7 @@ def _remove(container: Any) -> Exception | None:
 
 
 def run_in_sandbox(
-    client: Any,
+    client: DockerClient,
     config: SandboxConfig,
     image: str,
     workdir: Path,
@@ -139,7 +140,7 @@ def run_in_sandbox(
             working_dir=WORKDIR,
             volumes={str(workdir): {"bind": WORKDIR, "mode": "rw"}},
             # the host uid has no /etc/passwd entry; USER/LOGNAME keep getpass.getuser() working
-            environment={**BASE_ENV, **(env or {})},
+            environment={**CONTAINER_ENV, **(env or {})},
             network_mode="none",
             read_only=True,
             tmpfs={"/tmp": f"size={config.tmp_mb}m,nosuid,nodev"},

@@ -135,6 +135,7 @@ class RunResult:      # finálny výsledok behu
     stop_reason: Literal["success", "iteration_limit", "stagnation", "timeout", "none"]
     reliability: Literal["normal", "reduced"]   # reduced = bez vygenerovaných testov
     generated_test: GeneratedTest | None        # test od Testera na zobrazenie; nie je súčasťou opravy
+    still_failing: int                          # počet zlyhaných kontrol najlepšieho pokusu
 ```
 
 Stav grafu (LangGraph) drží: snapshot projektu, popis chyby, zoznam pokusov, najlepší pokus, počítadlá limitov, aktuálny kontext. Môže sa ukladať checkpointerom.
@@ -146,7 +147,7 @@ Stav grafu (LangGraph) drží: snapshot projektu, popis chyby, zoznam pokusov, n
   1. *Príprava obrazu* (so sieťou, raz): inštalácia závislostí z manifestu (`requirements.txt`, `pyproject.toml`), obraz sa cachuje podľa hashu manifestu.
   2. *Spustenie kontrol* (bez siete): z hotového obrazu.
 - **Profil jazyka** (modul `profiles/`) obsahuje: `detect()`, obraz, príkazy `install` / `build` / `test` / `lint`, `parse_errors()`. Implementovaný je profil Python; pridanie jazyka = pridanie jedného súboru.
-- **`patchloop.yml`** v projekte prepíše defaulty profilu:
+- **`patchloop.yml`** v projekte prepíše defaulty profilu. Smie obsahovať len kľúče `image`, `install`, `build`, `test`, `lint` a `env`; ostatné nastavenia (model, pieskovisko, limity) sú v súbore `--config`, ktorý má prednosť (rozhodnutie 34):
 
 ```yaml
 image: python:3.12-slim
@@ -160,6 +161,7 @@ env:
 ```
 
 - Automatická detekcia: `manage.py` → Django, `fastapi` v závislostiach → FastAPI, inak všeobecné `pytest`.
+- Nástroje profilu (pytest, ruff, pytest-django, httpx) sa inštalujú v pripnutých verziách (`tool_versions`). Nálezy lintu, ktoré má už pôvodný kód, sú základ a nepočítajú sa ako zlyhanie. Ak pôvodný kód padá na chýbajúci modul, ktorý nie je súčasťou projektu, beh skončí chybou prostredia (rozhodnutie 34).
 - Ak projekt má vlastný `Dockerfile`, dá sa použiť ako základ obrazu (voliteľné).
 - Ak `parse_errors()` nenájde súbor a riadok, Programátor dostane surový koniec výstupu.
 - Projekty vyžadujúce externé služby (databáza, Redis) systém v prvej verzii nepodporuje.
@@ -184,7 +186,7 @@ Pamäť o minulých opravách do systému nepatrí.
 
 Cyklus oprava ↔ kontrola a cyklus Recenzent ↔ Programátor musia mať jasné podmienky ukončenia.
 
-- **Limit iterácií Programátora:** 3–5 pokusov (`patchloop.yml`, kľúč `max_attempts`).
+- **Limit iterácií Programátora:** predvolene 4 pokusy, povolené 1–10 (`max_attempts`, rozhodnutie 34).
 - **Limit Recenzenta:** najviac 2 vrátenia opravy.
 - **Detekcia stagnácie:** rovnaký hash diffu ako predchádzajúci, alebo sa opakuje tá istá chyba → koniec skôr.
 - **Časový limit:** celkový limit behu a limit jedného spustenia kontajnera.
@@ -224,7 +226,7 @@ patchloop report <run_id>       # HTML správa
 ```
 
 - **Predvolený výstup:** diff a vysvetlenie v termináli, patch uložený pri behu. Pôvodný projekt sa nemení.
-- **Záznam behu** do kroku 7: `<runs_dir>/<run_id>/record.json` (`runs_dir` predvolene `~/.patchloop/runs`; `run_id` má tvar `YYYYMMDD-HHMMSS-xxxx`). `patchloop apply` berie diff zo záznamu a pridáva len opravu, nikdy vygenerovaný test (rozhodnutia 29 a 30). Kódy skončenia `fix`: 0 `fixed` alebo `no_bugs_found`, 1 `partially_fixed` alebo `not_fixed`, 2 chyba použitia alebo prostredia.
+- **Záznam behu** do kroku 7: `<runs_dir>/<run_id>/record.json` (`runs_dir` predvolene `~/.patchloop/runs`; `run_id` má tvar `YYYYMMDD-HHMMSS-xxxx`). `patchloop apply` berie diff zo záznamu a pridáva len opravu, nikdy vygenerovaný test (rozhodnutia 29 a 30). Záznam nesie aj názov modelu a odtlačok promptov (`prompt_version`). Kódy skončenia `fix`: 0 `fixed` alebo `no_bugs_found`, 1 `partially_fixed` alebo `not_fixed`, 2 chyba použitia alebo prostredia.
 - **`patchloop apply`:** vytvorí vetvu `patchloop/<run_id>` a aplikuje zmeny do pracovného stromu. **Nerobí commit ani push.** Vyžaduje čistý pracovný strom a git repozitár.
 - **HTML správa** po behu (otvorí sa v prehliadači).
 - Demonštrácia z notebooku.
@@ -240,7 +242,7 @@ patchloop report <run_id>       # HTML správa
 ## 12. Požiadavky
 
 - **Bezpečnosť:** kód beží len v kontajneri bez siete; originál sa nemení; tajomstvá len v `.env`.
-  Pracovná kópia je po behu nedôveryhodná: kód hostiteľa (čítanie súborov pre agentov, diff, `apply`) nenasleduje symbolické odkazy z nej a pracuje len s cestami vnútri kópie. `.env` projektu sa do pieskoviska nekopíruje, ak to `patchloop.yml` výslovne nepovolí (`sandbox.copy_env`).
+  Pracovná kópia je po behu nedôveryhodná: kód hostiteľa (čítanie súborov pre agentov, diff, `apply`) nenasleduje symbolické odkazy z nej a pracuje len s cestami vnútri kópie. `.env` projektu (aj `.env.*`, `*.env`, `.envrc`, `.netrc`, `.pypirc`) sa do pieskoviska nekopíruje, ak to konfigurácia výslovne nepovolí (`sandbox.copy_env`).
 - **Reprodukovateľnosť:** fixné seedy, cache odpovedí modelu, zaznamenaná verzia modelu a promptu.
 - **Bez tichých náhrad:** chýbajúci model, obraz alebo Docker = chyba s jasnou správou, nie mlčanlivý prechod na iný postup.
 - **Model nikdy nerozhoduje o riadení toku** (limity, zastavenie).

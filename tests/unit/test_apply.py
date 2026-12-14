@@ -45,6 +45,8 @@ def diff_between(tmp_path: Path, before: dict[str, str], after: dict[str, str]) 
 
 def record_for(project: Path, diff: str, status="fixed", **result) -> RunRecord:
     return RunRecord(
+        model="ollama_chat/m:1b",
+        prompt_version="0123456789ab",
         run_id=RUN_ID,
         project=str(project),
         result=RunResult(status=status, diff=diff, **result),
@@ -337,3 +339,9 @@ def test_a_record_that_hides_a_file_behind_an_empty_block_is_refused(repo, monke
     monkeypatch.setattr(runs, "_git", lambda *a, **k: pytest.fail("git must not run"))
     with pytest.raises(ApplyError, match="unexpected line"):
         apply_record(record_for(repo, crafted))
+
+
+def test_the_partial_warning_says_how_many_checks_still_fail(stored, repo):
+    stored(status="partially_fixed", stop_reason="iteration_limit", still_failing=2)
+    out = runner.invoke(app, ["apply", RUN_ID, "--config", str(stored.config)])
+    assert out.exit_code == 0 and "2 checks still fail" in out.output

@@ -1,6 +1,6 @@
 import pytest
 
-from patchloop.config import Config, ConfigError, load_config
+from patchloop.config import Config, ConfigError, load_config, with_project
 
 
 def _load(tmp_path, text):
@@ -93,3 +93,46 @@ def test_git_timeout_default_and_range(tmp_path):
     assert Config().git_timeout_s == 30
     with pytest.raises(ConfigError):
         _load(tmp_path, "git_timeout_s: 0\n")
+
+
+def test_a_patchloop_yml_in_the_current_directory_is_not_read(tmp_path, monkeypatch):
+    (tmp_path / "patchloop.yml").write_text("max_attempts: 2\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert load_config().max_attempts == Config().max_attempts
+
+
+def test_the_project_file_sets_project_keys_and_the_config_wins(tmp_path):
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "patchloop.yml").write_text(
+        "test: pytest -k fast\nlint: ruff check src\nenv:\n  A: project\n  B: project\n",
+        encoding="utf-8",
+    )
+    user = Config.model_validate({"lint": "ruff check .", "env": {"B": "user"}})
+    merged = with_project(user, project)
+    assert (merged.test, merged.lint) == ("pytest -k fast", "ruff check .")
+    assert merged.env == {"A": "project", "B": "user"}
+
+
+def test_a_project_file_may_not_set_other_keys(tmp_path):
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "patchloop.yml").write_text(
+        "llm:\n  base_url: https://x.example\n", encoding="utf-8"
+    )
+    with pytest.raises(ConfigError, match="llm"):
+        with_project(Config(), project)
+
+
+def test_no_project_file_keeps_the_config(tmp_path):
+    assert with_project(Config(), tmp_path) == Config()
+
+
+def test_a_symlinked_project_file_is_an_error_not_ignored(tmp_path):
+    outside = tmp_path / "outside.yml"
+    outside.write_text("test: pytest\n", encoding="utf-8")
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "patchloop.yml").symlink_to(outside)
+    with pytest.raises(ConfigError, match="link"):
+        with_project(Config(), project)

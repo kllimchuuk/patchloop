@@ -75,7 +75,7 @@ def test_run_result_carries_an_optional_generated_test():
     result = RunResult(status="fixed", generated_test=test)
     assert RunResult.model_validate_json(result.model_dump_json()) == result
     assert RunResult(status="fixed").generated_test is None
-    assert SCHEMA_VERSION == 2
+    assert SCHEMA_VERSION == 3
 
 
 def test_generated_test_rejects_unknown_fields():
@@ -83,3 +83,9 @@ def test_generated_test_rejects_unknown_fields():
 
     with pytest.raises(ValidationError):
         GeneratedTest(path="a", content="b", output="c", extra="d")
+
+
+@pytest.mark.parametrize("path", [".Git/config", "pkg/.GIT/hooks/x"])
+def test_git_directories_are_refused_in_any_letter_case(path):
+    with pytest.raises(ValidationError, match=".git"):
+        Patch(files={path: "x"}, explanation="e")

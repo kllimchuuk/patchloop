@@ -10,7 +10,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from patchloop.patching import PatchError, read_text
+from patchloop.patching import read_or_none
 from patchloop.schemas import Failure
 
 SOURCE_ROOTS = ("", "src")
@@ -35,10 +35,7 @@ def _module_files(workdir: Path, module: str) -> list[str]:
 
 
 def _exists(workdir: Path, relative: str) -> bool:
-    try:
-        return read_text(workdir, relative) is not None
-    except PatchError:
-        return False
+    return read_or_none(workdir, relative) is not None
 
 
 def _imported_modules(tree: ast.AST, relative: str) -> list[str]:
@@ -101,7 +98,7 @@ def _is_test_module(name: str) -> bool:
     return name.startswith("test_") or name.endswith(suffixes) or name == "tests.py"
 
 
-def _is_test(path: str) -> bool:
+def is_test_path(path: str) -> bool:
     name = path.rsplit("/", 1)[-1]
     in_tests = path.startswith(("tests/", "test/")) or "/tests/" in path
     return in_tests or _is_test_module(name) or name == "conftest.py"
@@ -118,23 +115,16 @@ def _excerpt(text: str, line: int | None, radius: int) -> str:
     return "\n".join(lines[start : start + 2 * radius + 1])
 
 
-def _read_or_none(workdir: Path, path: str) -> str | None:
-    try:
-        return read_text(workdir, path)
-    except PatchError:
-        return None
-
-
 def _read_candidates(workdir: Path, starts: list[str]) -> dict[str, str]:
     """The start files and what they import (one level), in discovery order."""
     texts: dict[str, str] = {}
     for path in starts:
-        text = _read_or_none(workdir, path)
+        text = read_or_none(workdir, path)
         if text is None:
             continue
         texts[path] = text
         for imported in local_imports(workdir, path, text):
-            content = None if imported in texts else _read_or_none(workdir, imported)
+            content = None if imported in texts else read_or_none(workdir, imported)
             if content is not None:
                 texts[imported] = content
     return texts
@@ -149,7 +139,7 @@ def _fit_to_budget(
 ) -> list[ContextFile]:
     result: list[ContextFile] = []
     remaining = total_chars
-    for path in sorted(texts, key=_is_test):  # stable: source files first, in failure order
+    for path in sorted(texts, key=is_test_path):  # stable: source files first, in failure order
         text = texts[path]
         if len(text) <= max_file_chars and len(text) <= remaining:
             result.append(ContextFile(path, text, whole=True))

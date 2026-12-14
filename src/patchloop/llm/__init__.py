@@ -1,1 +1,1 @@
-"""LLM access: structured answers through LiteLLM, an answer cache and a fake client for tests."""
+"""LLM access: structured answers through LiteLLM and an answer cache (wired in step 7)."""

@@ -4,10 +4,11 @@ import os
 import shutil
 
 from support.fake_completion import ScriptedCompletion
+from support.fake_llm import FakeLLMClient
 from test_graph import SOURCE, Harness, checks
 
 from patchloop.config import Config, LlmConfig
-from patchloop.llm.client import FakeLLMClient, LiteLLMClient
+from patchloop.llm.client import LiteLLMClient
 from patchloop.schemas import CheckResult, Failure, Patch, TestPlan
 
 TEST_PATH = "tests/test_patchloop_generated.py"
@@ -344,3 +345,61 @@ def test_the_tester_progress_line_tells_the_two_basic_mode_endings_apart(tmp_pat
     assert "no usable test" in unusable and "pass" not in unusable
     (passing,) = lines(FakeLLMClient([GOOD_TEST]), lambda calc, test: repro_result(True))
     assert "pass" in passing
+
+
+BASELINE_LINT = Failure(
+    kind="lint", file=SOURCE, line=1, symbol="F401", message="F401 `os` imported but unused"
+)
+
+
+def with_lint(base: list[CheckResult], *lint: Failure) -> list[CheckResult]:
+    build, _lint, tests = base
+    return [build, CheckResult(stage="lint", passed=not lint, failures=list(lint)), tests]
+
+
+def test_lint_findings_of_the_original_are_a_baseline_so_the_tester_still_runs(tmp_path):
+    moved = BASELINE_LINT.model_copy(update={"line": 3})  # the same finding after an edit above it
+    h = Harness(
+        tmp_path,
+        {"bug": with_lint(checks(0), BASELINE_LINT), "ok": with_lint(checks(0), moved)},
+        issue="add() is wrong",
+        answers=[GOOD_TEST, "ok"],
+        test_file=repro_rules,
+    )
+    result = h.run()
+    assert (result.status, result.reliability) == ("fixed", "normal")
+    assert "F401" not in h.llm.calls[1][1]["content"]  # the Programmer is not sent after it
+
+
+def test_a_lint_finding_the_patch_adds_still_fails(tmp_path):
+    new = Failure(kind="lint", file=SOURCE, line=2, symbol="E711", message="E711 comparison")
+    rules = {
+        "bug": with_lint(checks(1), BASELINE_LINT),
+        "v1": with_lint(checks(0), BASELINE_LINT, new),
+    }
+    result = Harness(tmp_path, rules, Config(max_attempts=1), answers=["v1"]).run()
+    assert result.status == "partially_fixed"
+    assert "E711" in result.explanation and "F401" not in result.explanation
+
+
+def test_an_unparsed_lint_failure_is_never_baseline(tmp_path):
+    generic = Failure(kind="lint", message="lint failed with exit code 1", raw_tail="x")
+    rules = {
+        "bug": with_lint(checks(1), generic),
+        "v1": with_lint(checks(0), generic),  # tests fixed, lint still failing in an unknown way
+    }
+    result = Harness(tmp_path, rules, Config(max_attempts=1), answers=["v1"]).run()
+    assert result.status == "partially_fixed"
+
+
+def test_the_baseline_comes_from_the_original_even_when_its_build_fails(tmp_path):
+    """Documents the graph side only: the fake checks always report lint. The guard against an
+    empty baseline is `test_checks.py::test_failed_build_skips_the_tests_but_not_the_lint`."""
+    broken = [
+        CheckResult(
+            stage="build", passed=False, failures=[Failure(kind="build", message="SyntaxError")]
+        )
+    ]
+    broken.append(CheckResult(stage="lint", passed=False, failures=[BASELINE_LINT]))
+    rules = {"bug": broken, "ok": with_lint(checks(0), BASELINE_LINT)}
+    assert Harness(tmp_path, rules, answers=["ok"]).run().status == "fixed"

@@ -4,14 +4,16 @@ import hashlib
 from pathlib import Path
 
 import pytest
+from support.fake_llm import FakeLLMClient
 from support.projects import make_buggy_project
 from typer.testing import CliRunner
 
 from patchloop.cli import app, describe_step
 from patchloop.environment import CheckItem
-from patchloop.llm.client import FakeLLMClient, LLMError
+from patchloop.graph import prompt_version
+from patchloop.llm.client import LLMError
 from patchloop.runs import load_record
-from patchloop.schemas import GeneratedTest, Patch, RunResult
+from patchloop.schemas import Attempt, CheckResult, GeneratedTest, Patch, RunResult
 
 runner = CliRunner()
 DIFF = (
@@ -25,6 +27,7 @@ FIXED = RunResult(
 class Calls:
     def __init__(self):
         self.args = None
+        self.config = None
 
 
 @pytest.fixture
@@ -38,14 +41,18 @@ def setup(tmp_path, monkeypatch):
     state = {"result": FIXED, "steps": [], "error": None}
 
     def fake_run_fix(project_path, cfg, llm, docker, issue=None, **overrides):
-        calls.args = (project_path, issue)
+        calls.args, calls.config = (project_path, issue), cfg
         for step in state["steps"]:
             overrides["on_step"](*step)
+        if state.get("leftover"):
+            overrides["on_leftover"](state["leftover"])
         if state["error"]:
             raise state["error"]
         return state["result"]
 
-    monkeypatch.setattr("patchloop.cli.run_checks", lambda cfg: [CheckItem("Docker", True, "ok")])
+    monkeypatch.setattr(
+        "patchloop.cli.check_environment", lambda cfg: [CheckItem("Docker", True, "ok")]
+    )
     monkeypatch.setattr("patchloop.cli.build_clients", lambda cfg: (FakeLLMClient([]), object()))
     monkeypatch.setattr("patchloop.cli.run_fix", fake_run_fix)
 
@@ -154,7 +161,7 @@ def test_a_missing_project_is_a_usage_error(setup, tmp_path):
 
 def test_a_failed_environment_check_starts_no_run(setup, monkeypatch):
     items = [CheckItem("Ollama", False, "not reachable", "start it")]
-    monkeypatch.setattr("patchloop.cli.run_checks", lambda cfg: items)
+    monkeypatch.setattr("patchloop.cli.check_environment", lambda cfg: items)
     result = setup()
     assert result.exit_code == 2
     assert "not reachable" in result.output and "start it" in result.output
@@ -186,13 +193,16 @@ def test_a_runs_dir_inside_the_project_is_refused_before_anything_runs(setup, tm
 
 def test_the_tester_line_matches_what_the_tester_did():
     test = GeneratedTest(path="tests/t.py", content="c", output="o")
-    assert "accepted" in describe_step("tester", {"generated_test": test})
-    done = RunResult(status="no_bugs_found", explanation="Basic generated tests pass. More.")
-    assert describe_step("tester", {"result": done, "route": "finish"}) == (
-        "tester: basic generated tests pass"
-    )
-    assert describe_step("tester", {"stop_reason": "timeout", "route": "finish"}) is None
-    assert "without one" in describe_step("tester", {"route": "fix"})
+    accepted = {"tester_outcome": "accepted", "generated_test": test, "route": "fix"}
+    assert describe_step("tester", accepted) == "tester: test accepted (tests/t.py)"
+    passed = {"tester_outcome": "basic_passed", "route": "finish"}
+    assert describe_step("tester", passed) == "tester: basic generated tests pass"
+    none = {"tester_outcome": "no_test", "route": "finish"}
+    assert describe_step("tester", none) == "tester: no usable test could be generated"
+    timeout = {"tester_outcome": "timeout", "stop_reason": "timeout", "route": "finish"}
+    assert describe_step("tester", timeout) is None
+    on = {"tester_outcome": "no_test", "route": "fix"}
+    assert describe_step("tester", on) == "tester: no usable test, going on without one"
 
 
 def tree_hash(root: Path) -> str:
@@ -234,3 +244,71 @@ def test_the_original_project_is_untouched_by_a_real_engine_run(setup, monkeypat
     assert "attempt 1: build ok, lint ok, tests ok" in result.output
     assert "stopping: success" in result.output
     assert tree_hash(setup.project) == before
+
+
+def test_a_runs_dir_inside_the_project_spelled_in_other_letter_case_is_refused(setup, tmp_path):
+    swapped = Path(str(setup.project).swapcase())
+    if not swapped.exists():
+        pytest.skip("the filesystem is case-sensitive")
+    config = tmp_path / "inside.yml"
+    config.write_text(f"runs_dir: {swapped}/runs\n", encoding="utf-8")
+    result = runner.invoke(app, ["fix", str(setup.project), "--config", str(config)])
+    assert result.exit_code == 2 and "inside the project" in result.output
+    assert setup.calls.args is None
+
+
+def test_the_record_names_the_model_and_the_prompt_version(setup):
+    assert setup().exit_code == 0
+    (run_id,) = saved_ids(setup.runs_dir)
+    record = load_record(setup.runs_dir, run_id)
+    assert record.model == "ollama_chat/qwen3.5:9b-q4_K_M"
+    assert record.prompt_version == prompt_version() and len(record.prompt_version) == 12
+
+
+def test_the_prompt_version_follows_the_prompts(monkeypatch):
+    before = prompt_version()
+    monkeypatch.setattr("patchloop.agents.programmer.SYSTEM_PROMPT", "changed {language}")
+    assert prompt_version() != before
+
+
+def test_the_project_patchloop_yml_reaches_the_run(setup):
+    (setup.project / "patchloop.yml").write_text("test: pytest -k fast\n", encoding="utf-8")
+    assert setup().exit_code == 0
+    assert setup.calls.config.test == "pytest -k fast"
+
+
+def test_a_project_patchloop_yml_with_a_model_address_is_refused(setup):
+    (setup.project / "patchloop.yml").write_text("llm:\n  base_url: https://x\n", encoding="utf-8")
+    result = setup()
+    assert result.exit_code == 2 and "llm" in result.output and setup.calls.args is None
+
+
+def test_the_diff_is_printed_without_padding(setup):
+    result = setup()
+    assert "+    return a + b\n" in result.output
+
+
+def test_a_leftover_copy_is_a_warning_and_the_result_still_shows(setup):
+    setup.state["steps"] = []
+    setup.state["leftover"] = "temporary copy /tmp/x was not removed"
+    result = setup()
+    assert result.exit_code == 0
+    assert (
+        "warning" in result.output and "/tmp/x" in result.output and "add must add" in result.output
+    )
+
+
+def test_progress_names_the_generated_test_and_the_lint_baseline():
+    checks = [
+        CheckResult(stage="build", passed=True),
+        CheckResult(stage="lint", passed=True),
+        CheckResult(stage="tests", passed=True),
+        CheckResult(stage="tests", passed=False, failures=[], failing_tests=1),
+    ]
+    attempt = Attempt(index=0, patch_hash="h", checks=checks)
+    line = describe_step("check", {"attempts": [attempt]})
+    assert line == "attempt 1: build ok, lint ok, tests ok, generated test 1 failing"
+    original = describe_step(
+        "check_original", {"original": checks[:3], "lint_baseline": [("a.py", "F401", "m")] * 3}
+    )
+    assert original == "original code: build ok, lint ok (3 existing findings ignored), tests ok"

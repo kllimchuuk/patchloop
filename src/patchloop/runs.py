@@ -39,6 +39,8 @@ class RunRecord(BaseModel):
     schema_version: int = SCHEMA_VERSION
     run_id: str
     project: str  # resolved path of the original project
+    model: str  # LiteLLM name of the model that answered (SPEC §12: reproducibility)
+    prompt_version: str  # fingerprint of the agents' prompt texts, see `graph.prompt_version`
     issue: str | None = None
     result: RunResult
 
@@ -196,34 +198,22 @@ def diff_paths(diff: str) -> list[str]:
     return sorted(changed)
 
 
-def _apply_diff(git: Callable, project: Path, diff: str) -> None:
+GitRun = Callable[..., subprocess.CompletedProcess[str]]  # (project, *args, input=) -> result
+
+
+def _apply_diff(git: GitRun, project: Path, diff: str) -> None:
     applied = git(project, "apply", "-", input=diff)
     if applied.returncode != 0:
         raise ApplyError(f"git apply failed: {applied.stderr.strip()}")
 
 
-def _drop_branch(git: Callable, project: Path, back: list[str], branch: str) -> None:
+def _drop_branch(git: GitRun, project: Path, back: list[str], branch: str) -> None:
     git(project, *back)
     git(project, "branch", "-D", branch)
 
 
-def apply_record(record: RunRecord, git_timeout_s: float | None = None) -> list[str]:
-    """Put the stored fix on the branch `patchloop/<run_id>` as an unstaged working-tree change.
-
-    No commit, no push, no `git add`. Every refusal happens before anything is changed; if the
-    last step fails after the branch exists, the original branch is restored and the new one
-    deleted. Only the fix is applied: the generated test is not in the diff.
-    """
-    limit = git_timeout_s if git_timeout_s is not None else Config().git_timeout_s
-
-    def git(project: Path, *args: str, input: str | None = None):
-        return _git(project, *args, timeout=limit, input=input)
-
-    diff = record.result.diff
-    if not diff:
-        raise ApplyError(f"run {record.run_id} has no diff to apply ({record.result.status})")
-    changed = diff_paths(diff)
-    project = Path(record.project)
+def _check_ready(git: GitRun, project: Path, branch: str, diff: str) -> None:
+    """Every refusal of `apply`, before anything in the project changes."""
     if not project.is_dir():
         raise ApplyError(f"the project {project} no longer exists")
     inside = git(project, "rev-parse", "--is-inside-work-tree")
@@ -234,13 +224,16 @@ def apply_record(record: RunRecord, git_timeout_s: float | None = None) -> list[
     status = git(project, "status", "--porcelain")
     if status.returncode != 0 or status.stdout.strip():
         raise ApplyError("the working tree is not clean: commit or stash the changes first")
-    branch = f"patchloop/{record.run_id}"
     if git(project, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0:
         raise ApplyError(f"branch {branch} already exists")
     checked = git(project, "apply", "--check", "-", input=diff)
     if checked.returncode != 0:
         why = checked.stderr.strip()
         raise ApplyError(f"the diff does not apply to the current project: {why}")
+
+
+def _apply_on_branch(git: GitRun, project: Path, branch: str, diff: str) -> None:
+    """Create `branch` and apply the diff; if applying fails, go back and delete the branch."""
     current = git(project, "branch", "--show-current").stdout.strip()
     head = git(project, "rev-parse", "HEAD").stdout.strip()
     created = git(project, "switch", "-c", branch)
@@ -257,4 +250,28 @@ def apply_record(record: RunRecord, git_timeout_s: float | None = None) -> list[
                 f"{exc} (rollback failed: {again}; branch {branch} may be left behind)"
             ) from exc
         raise
+
+
+def apply_record(record: RunRecord, git_timeout_s: float | None = None) -> list[str]:
+    """Put the stored fix on the branch `patchloop/<run_id>` as an unstaged working-tree change.
+
+    No commit, no push, no `git add`. Every refusal happens before anything is changed; if the
+    last step fails after the branch exists, the original branch is restored and the new one
+    deleted. Only the fix is applied: the generated test is not in the diff.
+    """
+    limit = git_timeout_s if git_timeout_s is not None else Config().git_timeout_s
+
+    def git(
+        project: Path, *args: str, input: str | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        return _git(project, *args, timeout=limit, input=input)
+
+    diff = record.result.diff
+    if not diff:
+        raise ApplyError(f"run {record.run_id} has no diff to apply ({record.result.status})")
+    changed = diff_paths(diff)
+    project = Path(record.project)
+    branch = f"patchloop/{record.run_id}"
+    _check_ready(git, project, branch, diff)
+    _apply_on_branch(git, project, branch, diff)
     return changed

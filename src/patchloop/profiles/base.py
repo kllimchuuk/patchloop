@@ -55,6 +55,16 @@ class LanguageProfile(Protocol):
         """Like `parse_check("tests")`, but a file in which no test was found is a failure."""
         raise NotImplementedError
 
+    def missing_modules(self, results: list[CheckResult], workdir: Path) -> list[str]:
+        """Third-party modules the checks could not import: the image lacks a dependency, which
+        is a problem of the environment, not a bug for the Programmer."""
+        raise NotImplementedError
+
+    def refuses_change(self, path: str, exists: bool) -> str | None:
+        """Why a patch must not write `path` (an existing test, test or lint configuration), or
+        None. A fix that edits the checks could pass them without fixing anything."""
+        raise NotImplementedError
+
     def classify_test_run(self, result: CheckResult, path: str) -> TestVerdict:
         """`reproduces`: fails the way a test of a bug should; `passes`; `broken`: the test
         itself is wrong (import or syntax error, timeout, unparsed output), not the code.

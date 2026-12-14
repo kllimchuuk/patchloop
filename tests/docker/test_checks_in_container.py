@@ -2,11 +2,12 @@
 for the first image build (pip install)."""
 
 import pytest
+from support.sandbox import workspace
 
 from patchloop.checks import run_checks, run_test_file
 from patchloop.config import Config
 from patchloop.profiles.python import PythonProfile
-from patchloop.sandbox import ensure_image, workspace
+from patchloop.sandbox import ensure_image
 
 pytestmark = pytest.mark.docker
 

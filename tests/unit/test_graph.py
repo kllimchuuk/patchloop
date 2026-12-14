@@ -1,9 +1,12 @@
 import pytest
+from support.fake_completion import ScriptedCompletion
+from support.fake_llm import FakeLLMClient
 from support.projects import BUGGY_CALC, write_files
 
 from patchloop.config import Config, LlmConfig
 from patchloop.graph import Engine
-from patchloop.llm.client import FakeLLMClient, LiteLLMClient, LLMError
+from patchloop.llm.client import LiteLLMClient, LLMError
+from patchloop.profiles.base import ProfileError
 from patchloop.schemas import CheckResult, Failure, Patch, TestPlan
 
 SOURCE = "pkg/calc.py"
@@ -266,3 +269,86 @@ def test_a_patch_that_drops_the_final_newline_gets_it_back(tmp_path):
     result = h.engine.run(None)
     assert result.status == "fixed"
     assert "+ok\n" in result.diff and "No newline" not in result.diff
+
+
+def test_a_patch_that_only_drops_the_final_newline_changes_nothing_so_it_is_never_fixed(tmp_path):
+    plan = TestPlan(content="def test_x(): pass\n", explanation="x")
+    h = Harness(
+        tmp_path,
+        {"bug\n": checks(0)},
+        Config(max_attempts=1, max_test_attempts=1),
+        issue="add() is wrong",
+        answers=[plan, "bug"],  # the original text without its final newline
+        test_file=lambda calc, test: checks(0)[2],
+    )
+    (h.project / SOURCE).write_text("bug\n", encoding="utf-8")
+    result = h.engine.run(h.issue)
+    assert (result.status, result.diff) == ("not_fixed", "")
+
+
+def test_a_patch_path_below_an_existing_file_is_a_spent_attempt(tmp_path):
+    nested = Patch(files={f"{SOURCE}/x.py": "x = 1\n"}, explanation="nested")
+    h = Harness(tmp_path, {"bug": checks(2), "ok": checks(0)}, answers=[nested, "ok"])
+    result = h.run()
+    assert (result.status, result.best_attempt) == ("fixed", 1)
+    assert f"{SOURCE}/x.py" in h.llm.calls[1][1]["content"]  # the refusal is in the history
+
+
+def test_a_workspace_that_cannot_be_removed_keeps_the_result_and_is_reported(tmp_path, monkeypatch):
+    import patchloop.graph as graph_module
+
+    real_remove = graph_module.remove_workspace
+
+    def stuck(path):
+        if path == h.engine.work:
+            raise PermissionError(f"cannot remove {path}")
+        real_remove(path)
+
+    h = Harness(tmp_path, {"bug": checks(2), "ok": checks(0)}, answers=["ok"])
+    leftovers = []
+    h.engine.on_leftover = leftovers.append
+    monkeypatch.setattr(graph_module, "remove_workspace", stuck)
+    assert h.engine.run(None).status == "fixed"
+    assert not h.engine.base.exists()  # the other copy is still removed
+    assert len(leftovers) == 1 and str(h.engine.work) in leftovers[0]
+    real_remove(h.engine.work)
+
+
+def _import_failure(module: str) -> list[CheckResult]:
+    failure = Failure(
+        kind="test",
+        file="pkg/calc.py",
+        line=1,
+        message=f"ModuleNotFoundError: No module named '{module}'",
+    )
+    build, lint, _tests = checks(0)
+    return [
+        build,
+        lint,
+        CheckResult(stage="tests", passed=False, failures=[failure], failing_tests=1),
+    ]
+
+
+def test_a_third_party_module_missing_from_the_image_is_an_environment_error(tmp_path):
+    h = Harness(tmp_path, {"bug": _import_failure("requests")})
+    with pytest.raises(ProfileError, match="requests"):
+        h.engine.run(None)
+    assert h.llm.calls == []  # the Programmer never deletes an import to make it pass
+
+
+def test_a_missing_module_of_the_project_itself_is_a_bug_to_fix(tmp_path):
+    h = Harness(tmp_path, {"bug": _import_failure("pkg.helpers"), "ok": checks(0)}, answers=["ok"])
+    assert h.run().status == "fixed"
+
+
+def test_a_model_timeout_is_a_spent_attempt_not_the_end_of_the_run(tmp_path):
+    answer = '{"files": {"pkg/calc.py": "ok"}, "explanation": "fixed"}'
+    llm = LiteLLMClient(LlmConfig(), None, ScriptedCompletion([TimeoutError("slow"), answer]))
+    result = Harness(tmp_path, {"bug": checks(1), "ok": checks(0)}, llm=llm).run()
+    assert (result.status, result.best_attempt) == ("fixed", 1)
+
+
+def test_the_result_counts_the_checks_that_still_fail(tmp_path):
+    rules = {"bug": checks(3), "v1": checks(2, "a")}
+    result = Harness(tmp_path, rules, Config(max_attempts=1), answers=["v1"]).run()
+    assert (result.status, result.still_failing) == ("partially_fixed", 1)

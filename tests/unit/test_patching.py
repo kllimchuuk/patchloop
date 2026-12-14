@@ -3,7 +3,14 @@ import os
 import pytest
 from support.projects import write_files
 
-from patchloop.patching import PatchError, apply_patch, make_diff, patch_hash, restore_files
+from patchloop.patching import (
+    PatchError,
+    apply_patch,
+    make_diff,
+    patch_hash,
+    read_text,
+    restore_files,
+)
 from patchloop.schemas import Patch
 
 
@@ -160,7 +167,7 @@ def test_restore_refuses_a_symlinked_directory(tmp_path):
 
 def test_a_file_where_a_directory_is_needed_is_a_patch_error(tmp_path):
     (tmp_path / "tests").write_text("i am a file\n", encoding="utf-8")
-    with pytest.raises(PatchError, match="cannot write"):
+    with pytest.raises(PatchError, match="not a directory"):
         apply_patch(tmp_path, Patch(files={"tests/test_x.py": "x\n"}, explanation="e"))
 
 
@@ -187,3 +194,13 @@ def test_the_final_newline_of_the_original_is_kept(tmp_path):
         "new.py": "n",  # a new file has no original to follow
         "c.py": "c\n",
     }
+
+
+def test_a_path_below_an_existing_file_is_refused_before_anything_is_written(tmp_path):
+    write_files(tmp_path, {"pkg/calc.py": "x = 1\n"})
+    with pytest.raises(PatchError, match="not a directory"):
+        read_text(tmp_path, "pkg/calc.py/x.py")
+    patch = Patch(files={"a.py": "a\n", "pkg/calc.py/x.py": "b\n"}, explanation="e")
+    with pytest.raises(PatchError, match="not a directory"):
+        apply_patch(tmp_path, patch)
+    assert not (tmp_path / "a.py").exists()
